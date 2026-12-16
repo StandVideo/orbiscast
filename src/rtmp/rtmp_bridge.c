@@ -3,18 +3,25 @@
 #include "rtmp_bridge.h"
 #include "rtmp_client.h"
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-#define RTMP_RING_SLOTS 16
+#define RTMP_RING_SLOTS 32
+#define ORBISCAST_DIR "/data/orbiscast"
+#define ORBISCAST_CFG "/data/orbiscast/rtmp.cfg"
+#define ORBISCAST_STATE "/data/orbiscast/streaming"
 
 typedef struct {
   uint8_t *data;
   size_t len;
   size_t cap;
   uint32_t ts_ms;
+  int is_audio;
   int is_key;
 } rtmp_slot_t;
 
@@ -28,12 +35,17 @@ static struct {
   int width;
   int height;
   int fps;
+  int audio_rate;
+  int audio_channels;
   char url[512];
+  char saved_url[512];
+  int config_loaded;
   rtmp_slot_t ring[RTMP_RING_SLOTS];
   size_t head;
   size_t tail;
   size_t count;
   uint64_t frames_sent;
+  uint64_t audio_sent;
   uint64_t frames_dropped;
   uint64_t bytes_sent;
   int last_error;
@@ -48,6 +60,74 @@ static struct {
     .lock = PTHREAD_MUTEX_INITIALIZER,
     .cond = PTHREAD_COND_INITIALIZER,
 };
+
+static void load_saved_config_locked(void) {
+  if (bridge.config_loaded) {
+    return;
+  }
+  bridge.config_loaded = 1;
+  FILE *f = fopen(ORBISCAST_CFG, "r");
+  if (!f) {
+    return;
+  }
+  char line[512];
+  if (fgets(line, sizeof(line), f)) {
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
+      line[--n] = '\0';
+    }
+    ps4_rtmp_url_t parsed;
+    if (ps4_rtmp_parse_url(line, &parsed) == 0) {
+      snprintf(bridge.saved_url, sizeof(bridge.saved_url), "%s", line);
+    }
+  }
+  fclose(f);
+}
+
+static void write_state_marker(int on) {
+  mkdir(ORBISCAST_DIR, 0700);
+  if (on) {
+    int fd = open(ORBISCAST_STATE, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+      ssize_t r = write(fd, "1\n", 2);
+      (void)r;
+      close(fd);
+    }
+  } else {
+    unlink(ORBISCAST_STATE);
+  }
+}
+
+int ps4_rtmp_bridge_set_config(const char *url) {
+  ps4_rtmp_url_t parsed;
+  if (!url || ps4_rtmp_parse_url(url, &parsed) != 0) {
+    return -1;
+  }
+  pthread_mutex_lock(&bridge.lock);
+  snprintf(bridge.saved_url, sizeof(bridge.saved_url), "%s", url);
+  bridge.config_loaded = 1;
+  pthread_mutex_unlock(&bridge.lock);
+
+  mkdir(ORBISCAST_DIR, 0700);
+  int fd = open(ORBISCAST_CFG, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd >= 0) {
+    size_t n = strlen(url);
+    ssize_t r1 = write(fd, url, n);
+    ssize_t r2 = write(fd, "\n", 1);
+    (void)r1;
+    (void)r2;
+    close(fd);
+  }
+  return 0;
+}
+
+int ps4_rtmp_bridge_has_config(void) {
+  pthread_mutex_lock(&bridge.lock);
+  load_saved_config_locked();
+  int ok = bridge.saved_url[0] != '\0';
+  pthread_mutex_unlock(&bridge.lock);
+  return ok;
+}
 
 static size_t strip_start_code(const uint8_t *src, size_t len, uint8_t *dst, size_t cap) {
   if (!src || len == 0) {
@@ -77,20 +157,23 @@ void ps4_rtmp_bridge_set_sps_pps(const uint8_t *sps, size_t sps_len, const uint8
 static void *rtmp_worker_main(void *arg) {
   (void)arg;
   char url[512];
-  int width, height, fps;
+  int width, height, fps, audio_rate, audio_channels;
   pthread_mutex_lock(&bridge.lock);
   memcpy(url, bridge.url, sizeof(url));
   width = bridge.width;
   height = bridge.height;
   fps = bridge.fps;
+  audio_rate = bridge.audio_rate;
+  audio_channels = bridge.audio_channels;
   pthread_mutex_unlock(&bridge.lock);
 
   ps4_rtmp_t client;
-  if (ps4_rtmp_connect(&client, url, width, height, fps, 0, 0) != 0) {
+  if (ps4_rtmp_connect(&client, url, width, height, fps, audio_rate, audio_channels) != 0) {
     pthread_mutex_lock(&bridge.lock);
     bridge.last_error = -1;
     bridge.active = 0;
     pthread_mutex_unlock(&bridge.lock);
+    write_state_marker(0);
     return NULL;
   }
 
@@ -121,6 +204,7 @@ static void *rtmp_worker_main(void *arg) {
     rtmp_slot_t *slot = &bridge.ring[bridge.tail];
     size_t len = slot->len;
     uint32_t ts_ms = slot->ts_ms;
+    int is_audio = slot->is_audio;
     if (len > local_cap) {
       uint8_t *nb = (uint8_t *)realloc(local_buf, len);
       if (!nb) {
@@ -138,7 +222,9 @@ static void *rtmp_worker_main(void *arg) {
     bridge.count--;
     pthread_mutex_unlock(&bridge.lock);
 
-    if (ps4_rtmp_send_h264_annexb(&client, local_buf, len, ts_ms) != 0) {
+    int rc = is_audio ? ps4_rtmp_send_aac(&client, local_buf, len, ts_ms)
+                      : ps4_rtmp_send_h264_annexb(&client, local_buf, len, ts_ms);
+    if (rc != 0) {
       pthread_mutex_lock(&bridge.lock);
       bridge.last_error = -2;
       pthread_mutex_unlock(&bridge.lock);
@@ -146,13 +232,18 @@ static void *rtmp_worker_main(void *arg) {
     }
 
     pthread_mutex_lock(&bridge.lock);
-    bridge.frames_sent++;
+    if (is_audio) {
+      bridge.audio_sent++;
+    } else {
+      bridge.frames_sent++;
+    }
     bridge.bytes_sent += len;
     pthread_mutex_unlock(&bridge.lock);
   }
 
   free(local_buf);
   ps4_rtmp_close(&client);
+  write_state_marker(0);
 
   pthread_mutex_lock(&bridge.lock);
   bridge.connected = 0;
@@ -161,22 +252,38 @@ static void *rtmp_worker_main(void *arg) {
   return NULL;
 }
 
-int ps4_rtmp_bridge_start(const char *url, int width, int height, int fps) {
-  ps4_rtmp_url_t parsed;
-  if (!url || ps4_rtmp_parse_url(url, &parsed) != 0) {
-    return -1;
+int ps4_rtmp_bridge_start(const char *url, int width, int height, int fps, int audio_rate, int audio_channels) {
+  char target[512];
+  if (url && url[0] != '\0') {
+    ps4_rtmp_url_t parsed;
+    if (ps4_rtmp_parse_url(url, &parsed) != 0) {
+      return -1;
+    }
+    snprintf(target, sizeof(target), "%s", url);
+  } else {
+    pthread_mutex_lock(&bridge.lock);
+    load_saved_config_locked();
+    snprintf(target, sizeof(target), "%s", bridge.saved_url);
+    pthread_mutex_unlock(&bridge.lock);
+    if (target[0] == '\0') {
+      return -1;
+    }
   }
+
   ps4_rtmp_bridge_stop();
 
   pthread_mutex_lock(&bridge.lock);
-  snprintf(bridge.url, sizeof(bridge.url), "%s", url);
+  snprintf(bridge.url, sizeof(bridge.url), "%s", target);
   bridge.width = width > 0 ? width : 1280;
   bridge.height = height > 0 ? height : 720;
   bridge.fps = fps > 0 ? fps : 60;
+  bridge.audio_rate = audio_rate;
+  bridge.audio_channels = audio_channels;
   bridge.head = 0;
   bridge.tail = 0;
   bridge.count = 0;
   bridge.frames_sent = 0;
+  bridge.audio_sent = 0;
   bridge.frames_dropped = 0;
   bridge.bytes_sent = 0;
   bridge.last_error = 0;
@@ -185,9 +292,11 @@ int ps4_rtmp_bridge_start(const char *url, int width, int height, int fps) {
   bridge.wait_keyframe = 1;
   bridge.has_base_pts = 0;
   bridge.active = 1;
+  write_state_marker(1);
   int rc = pthread_create(&bridge.thread, NULL, rtmp_worker_main, NULL);
   if (rc != 0) {
     bridge.active = 0;
+    write_state_marker(0);
     pthread_mutex_unlock(&bridge.lock);
     return -1;
   }
@@ -206,6 +315,27 @@ void ps4_rtmp_bridge_stop(void) {
   pthread_t th = bridge.thread;
   pthread_mutex_unlock(&bridge.lock);
   pthread_join(th, NULL);
+}
+
+static void enqueue_locked(const uint8_t *data, size_t len, uint32_t ts_ms, int is_audio, int is_key) {
+  rtmp_slot_t *slot = &bridge.ring[bridge.head];
+  if (len > slot->cap) {
+    uint8_t *nb = (uint8_t *)realloc(slot->data, len);
+    if (!nb) {
+      bridge.frames_dropped++;
+      return;
+    }
+    slot->data = nb;
+    slot->cap = len;
+  }
+  memcpy(slot->data, data, len);
+  slot->len = len;
+  slot->ts_ms = ts_ms;
+  slot->is_audio = is_audio;
+  slot->is_key = is_key;
+  bridge.head = (bridge.head + 1) % RTMP_RING_SLOTS;
+  bridge.count++;
+  pthread_cond_signal(&bridge.cond);
 }
 
 void ps4_rtmp_bridge_feed_video(const uint8_t *annexb, size_t len, uint32_t pts90k, int is_key) {
@@ -236,36 +366,48 @@ void ps4_rtmp_bridge_feed_video(const uint8_t *annexb, size_t len, uint32_t pts9
     bridge.has_base_pts = 1;
   }
   uint32_t ts_ms = (uint32_t)((pts90k - bridge.base_pts90k) / 90u);
-  rtmp_slot_t *slot = &bridge.ring[bridge.head];
-  if (len > slot->cap) {
-    uint8_t *nb = (uint8_t *)realloc(slot->data, len);
-    if (!nb) {
-      bridge.frames_dropped++;
-      pthread_mutex_unlock(&bridge.lock);
-      return;
-    }
-    slot->data = nb;
-    slot->cap = len;
-  }
-  memcpy(slot->data, annexb, len);
-  slot->len = len;
-  slot->ts_ms = ts_ms;
-  slot->is_key = is_key;
-  bridge.head = (bridge.head + 1) % RTMP_RING_SLOTS;
-  bridge.count++;
-  pthread_cond_signal(&bridge.cond);
+  enqueue_locked(annexb, len, ts_ms, 0, is_key);
   pthread_mutex_unlock(&bridge.lock);
+}
+
+void ps4_rtmp_bridge_feed_aac(const uint8_t *aac_raw, size_t len, uint32_t ts_ms) {
+  if (!aac_raw || len == 0) {
+    return;
+  }
+  pthread_mutex_lock(&bridge.lock);
+  if (!bridge.active || bridge.stopping || !bridge.connected || bridge.audio_rate <= 0) {
+    pthread_mutex_unlock(&bridge.lock);
+    return;
+  }
+  if (bridge.count >= RTMP_RING_SLOTS) {
+    bridge.frames_dropped++;
+    pthread_mutex_unlock(&bridge.lock);
+    return;
+  }
+  enqueue_locked(aac_raw, len, ts_ms, 1, 0);
+  pthread_mutex_unlock(&bridge.lock);
+}
+
+int ps4_rtmp_bridge_is_active(void) {
+  pthread_mutex_lock(&bridge.lock);
+  int v = bridge.active;
+  pthread_mutex_unlock(&bridge.lock);
+  return v;
 }
 
 size_t ps4_rtmp_bridge_status_json(char *out, size_t cap) {
   pthread_mutex_lock(&bridge.lock);
+  load_saved_config_locked();
   int n = snprintf(out,
                    cap,
-                   "{\"active\":%s,\"connected\":%s,\"frames_sent\":%llu,"
+                   "{\"active\":%s,\"connected\":%s,\"configured\":%s,"
+                   "\"frames_sent\":%llu,\"audio_sent\":%llu,"
                    "\"frames_dropped\":%llu,\"bytes_sent\":%llu,\"last_error\":%d}",
                    bridge.active ? "true" : "false",
                    bridge.connected ? "true" : "false",
+                   bridge.saved_url[0] != '\0' ? "true" : "false",
                    (unsigned long long)bridge.frames_sent,
+                   (unsigned long long)bridge.audio_sent,
                    (unsigned long long)bridge.frames_dropped,
                    (unsigned long long)bridge.bytes_sent,
                    bridge.last_error);

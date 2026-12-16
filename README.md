@@ -1,31 +1,113 @@
+<div align="center">
+
+<img src="assets/banner.png" alt="OrbisCast Banner" width="100%" />
+
 # OrbisCast
 
-`OrbisCast` (`orbiscast`) is a C11 on-console broadcaster for jailbroken PlayStation 4 consoles running firmware 9.00 or newer. It captures hardware-encoded H.264 video and audio on the console and broadcasts directly over RTMP or HTTP.
+**On-console hardware H.264 + AAC live broadcaster for jailbroken PlayStation 4 (FW 9.00+).**
 
-The repository currently contains the engineering scaffold and a host-testable stream-target validation core. Console capture, audio capture, packaging, and broadcaster integration are the next implementation slices.
+Stream directly from your PS4 to **Twitch**, **YouTube**, or any **RTMP** ingest server — no capture card, no PC re-encoding, and no PSN required.
 
-## Requirements
+[![C11](https://img.shields.io/badge/C-11-00599C?style=flat-square&logo=c&logoColor=white)](https://en.cppreference.com/w/c/11)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-PS4%20(GoldHEN)-003791?style=flat-square&logo=playstation&logoColor=white)](#firmware-support)
+[![Release](https://img.shields.io/github/v/release/thedavidweng/orbiscast?style=flat-square)](https://github.com/thedavidweng/orbiscast/releases)
 
-- Jailbroken PlayStation 4, firmware 9.00+
-- PBS-Payload-compatible payload loader
-- C11 toolchain for host tests
-- `mise` for the repository gate
+</div>
 
-## Validate
+---
+
+## Overview
+
+`OrbisCast` runs natively on a jailbroken PS4 running GoldHEN. It captures gameplay video straight from the console's hardware H.264 encoder (`libSceAvcap`), taps live 48 kHz stereo game audio via a lightweight GoldHEN plugin (`orbiscast_audio_tap.prx`), encodes audio to AAC-LC on-console (`vo-aacenc`), and muxes FLV/RTMP 1.0 straight to your ingest server on a dedicated non-blocking thread.
+
+- **Zero capture card / zero PC required** — PS4 pushes RTMP directly to `rtmp://live.twitch.tv/app/<STREAM_KEY>` or any custom RTMP server.
+- **Hardware H.264 video** — 1280×720 @ 60 fps hardware-encoded on-console with zero game-thread stalls.
+- **Game audio tap + AAC-LC** — GoldHEN game plugin hooks `sceAudioOutOutput`, streams 48 kHz stereo PCM over loopback UDP (`127.0.0.1:7521`), encoded to 128 kbps AAC-LC inside the daemon.
+- **Built-in Web Control Panel (`http://<PS4_IP>:7520/`)** — manage Twitch/YouTube/Custom RTMP stream keys (stored mode `0600` under `/data/orbiscast/rtmp.cfg`, never echoed back in GET responses), start/stop broadcast, view live preview, and record H.264 clips to PS4 storage.
+- **Single `.pkg` App Tile** — installs the GoldHEN audio plugin, launches the background daemon via BinLoader, and opens the control panel right on your TV (or any LAN browser).
+
+---
+
+## Firmware Support
+
+| PS4 Firmware | Status | Verified Notes |
+| --- | --- | --- |
+| **9.00** (`0x09008031`) | **Hardware Verified** | 1280×720 @ 59.9 fps sustained (36+ min / 129,566 frames), live RTMP push verified with `ffmpeg`/`ffprobe` |
+| **6.72 / 11.00 / 14.00 / 14.02** | Supported (via upstream `PBS-Payload` backend) | Runtime kernel layout discovery + exported `libSceAvcap` read path |
+
+---
+
+## Installation
+
+### Option 1: PS4 `.pkg` App (Recommended)
+
+1. Download `OrbisCast-v<VERSION>.pkg` from [GitHub Releases](https://github.com/thedavidweng/orbiscast/releases) and verify `SHA256SUMS.txt`.
+2. Ensure **GoldHEN** is active with **Plugin Loader** and **BinLoader Server (`9090`)** enabled.
+3. Install `OrbisCast-v<VERSION>.pkg` via **GoldHEN → Package Installer** (USB or `/data/pkg`) or Remote Package Installer.
+4. Launch **OrbisCast** from the PS4 home screen:
+   - Installs `orbiscast_audio_tap.prx` into `/data/GoldHEN/plugins/` and registers it in `/data/GoldHEN/plugins.ini`.
+   - Starts `orbiscast-daemon.elf` in the background on port `7520`.
+   - Opens the OrbisCast control panel (`http://127.0.0.1:7520/`).
+
+### Option 2: Direct Payload (BinLoader `9090`)
+
+Push `orbiscast-daemon.elf` directly to `<PS4_IP>:9090` with `socat`/`nc`, then open `http://<PS4_IP>:7520/` from any browser on your LAN.
+
+---
+
+## Streaming to Twitch / YouTube / Custom RTMP
+
+Open `http://<PS4_IP>:7520/` (from your phone, laptop, or PS4 browser):
+
+1. Select a preset (**Twitch**, **YouTube**, or **Custom RTMP URL**).
+2. Paste your stream key and click **Save** (persisted to `/data/orbiscast/rtmp.cfg` with `0600` permissions).
+3. Click **Go Live** (or trigger via HTTP API):
+
+```sh
+curl -X POST "http://<PS4_IP>:7520/rtmp/config?url=rtmp://live.twitch.tv/app/<STREAM_KEY>"
+curl -X POST "http://<PS4_IP>:7520/rtmp/start"
+curl "http://<PS4_IP>:7520/rtmp/status"
+curl -X POST "http://<PS4_IP>:7520/rtmp/stop"
+```
+
+---
+
+## Architecture
+
+```text
+[PS4 Game] ──(hardware VCE)──▶ libSceAvcap (720p60 Annex B H.264) ──┐
+     │                                                               ├──▶ [orbiscast-daemon.elf :7520]
+     └──(sceAudioOutOutput hook)──▶ orbiscast_audio_tap.prx          │      ├── Non-blocking FLV/RTMP 1.0 thread ──▶ Twitch / YouTube / RTMP
+                                    (UDP 127.0.0.1:7521 PCM) ──▶ vo-aacenc  └── HTTP Viewer + Recorder + Control API
+```
+
+---
+
+## Building from Source
+
+### Host Unit Tests & Gate
 
 ```sh
 mise run gate
 ```
 
-## Intended operation
+### PS4 Release Artifacts (`.elf`, `.prx`, `.pkg`)
 
-```text
-orbiscast rtmp://<ingest-host>/live/<STREAM_KEY>
-orbiscast http://<PS4_IP>:<port>/stream
+Requires a Linux/Docker builder with:
+- [`ps4-payload-dev/sdk`](https://github.com/ps4-payload-dev/sdk) (`PS4_PAYLOAD_SDK`)
+- [`OpenOrbis-PS4-Toolchain`](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) (`OO_PS4_TOOLCHAIN`)
+- [`GoldHEN_Plugins_SDK`](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) (`GOLDHEN_SDK`)
+- [`vo-aacenc`](https://github.com/mstorsjo/vo-aacenc) cross-compiled with `orbis-clang`
+
+```sh
+bash scripts/build-release.sh
 ```
 
-Use only stream keys and console addresses for systems you own or are authorized to test.
+Outputs `build/ps4/orbiscast-daemon.elf`, `build/ps4/orbiscast_audio_tap.prx`, `build/ps4/OrbisCast-v<VERSION>.pkg`, and `build/ps4/SHA256SUMS.txt`.
 
-## License
+---
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+## License & Acknowledgments
+
+Licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)). See [NOTICE](NOTICE) for third-party licenses and upstream acknowledgments (`seregonwar/PBS-Payload`, `X-F1REBALL-X/HearBridge-PS4`, `mstorsjo/vo-aacenc`, `ps4-payload-dev/sdk`, `OpenOrbis`, and `GoldHEN`).

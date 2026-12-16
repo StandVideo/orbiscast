@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+PBS_SRC=${PBS_PAYLOAD_DIR:-"$ROOT/../fork/PBS-Payload"}
+DOCKER_HOST_SSH=${PS4_DOCKER_HOST:-docker}
+OUT_DIR="$ROOT/build/ps4"
+VERSION=${ORBISCAST_VERSION:-0.1.0}
+APP_VER=${ORBISCAST_APP_VER:-01.00}
+CONTENT_ID="IV0000-ORBC00001_00-ORBISCAST0000000"
+
+if [[ ! -d "$PBS_SRC/payload" ]]; then
+  echo "Missing PBS-Payload checkout at $PBS_SRC" >&2
+  exit 1
+fi
+
+mkdir -p "$OUT_DIR"
+TMP_STAGE=$(mktemp -d)
+trap 'rm -rf "$TMP_STAGE"' EXIT
+
+cp -R "$PBS_SRC/payload" "$TMP_STAGE/payload"
+cp -R "$PBS_SRC/tools" "$TMP_STAGE/tools"
+mkdir -p "$TMP_STAGE/payload/src/ps4_stream" "$TMP_STAGE/plugin" "$TMP_STAGE/launcher" "$TMP_STAGE/assets"
+cp "$ROOT"/src/rtmp/*.h "$ROOT"/src/rtmp/*.c "$TMP_STAGE/payload/src/ps4_stream/"
+cp "$ROOT"/src/audio/*.h "$ROOT"/src/audio/*.c "$TMP_STAGE/payload/src/ps4_stream/"
+sed -i.bak 's|\.\./rtmp/rtmp_bridge\.h|rtmp_bridge.h|g' "$TMP_STAGE/payload/src/ps4_stream/aac_udp.c" && rm -f "$TMP_STAGE/payload/src/ps4_stream/aac_udp.c.bak"
+cp "$ROOT/plugin/orbiscast_audio_tap.c" "$TMP_STAGE/plugin/"
+cp "$ROOT/launcher/main.c" "$TMP_STAGE/launcher/"
+cp "$ROOT/assets/icon0.png" "$ROOT/assets/pic1.png" "$TMP_STAGE/assets/"
+
+python3 - "$TMP_STAGE/payload/src/common/http/server.c" \
+          "$TMP_STAGE/payload/build.sh" \
+          "$TMP_STAGE/payload/src/platform/ps4/system/kernel_write.c" \
+          "$TMP_STAGE/payload/web/h264.html" \
+          "$ROOT/web/orbiscast_panel.html" << 'PY'
+import sys
+
+srv_path, bld_path, kw_path, html_path, panel_path = sys.argv[1:6]
+
+# 1. Inject OrbisCast RTMP panel into embedded Web UI
+html = open(html_path, "r", encoding="utf-8").read()
+panel = open(panel_path, "r", encoding="utf-8").read()
+if "<body>" in html:
+    html = html.replace("<body>", "<body>\n" + panel, 1)
+elif "<body " in html:
+    idx = html.index(">", html.index("<body ")) + 1
+    html = html[:idx] + "\n" + panel + html[idx:]
+else:
+    html = panel + html
+open(html_path, "w", encoding="utf-8").write(html)
+
+# 2. Ensure FW 9.00 verified SDK copyin fallback in kernel_write.c
+kw = open(kw_path, "r", encoding="utf-8").read()
+if "has_rep_movsq" not in kw:
+    kw_anchor = """  if (find_copyin(&real, &seen, log)) {
+    if (log)
+      fprintf(log, "kwrite: copyin discovery failed near copyout=%p (%u prologues)\\n",
+              (void *)KERNEL_ADDRESS_COPYOUT, seen);
+    return -1;
+  }"""
+    assert kw_anchor in kw
+    kw_fix = """  if (find_copyin(&real, &seen, log)) {
+    unsigned char sdk_buf[0x100];
+    int has_movsq = 0;
+    if (seen == 0 && KERNEL_ADDRESS_COPYIN && kernel_copyout(KERNEL_ADDRESS_COPYIN, sdk_buf, sizeof sdk_buf) == 0) {
+      for (size_t j = 0; j + sizeof rep_movsq <= sizeof sdk_buf; ++j) {
+        if (!memcmp(sdk_buf + j, rep_movsq, sizeof rep_movsq)) { has_movsq = 1; break; }
+      }
+    }
+    if (has_movsq) {
+      if (log) fprintf(log, "kwrite: verified SDK copyin (+%lx)\\n", (long)(KERNEL_ADDRESS_COPYIN - KERNEL_ADDRESS_IMAGE_BASE));
+      ready = 1;
+      return 0;
+    }
+    if (log)
+      fprintf(log, "kwrite: copyin discovery failed near copyout=%p (%u prologues)\\n",
+              (void *)KERNEL_ADDRESS_COPYOUT, seen);
+    return -1;
+  }"""
+    kw = kw.replace(kw_anchor, kw_fix, 1)
+    open(kw_path, "w", encoding="utf-8").write(kw)
+
+# 3. Wire RTMP bridge + AAC UDP listener + URL decode + /rtmp/* routes in server.c
+srv = open(srv_path, "r", encoding="utf-8").read()
+inc_anchor = '#include "common/http/recording_storage.h"'
+assert inc_anchor in srv
+url_dec_helper = """
+#include "ps4_stream/rtmp_bridge.h"
+#include "ps4_stream/aac_udp.h"
+static void oc_urldecode(const char *src, char *dst, size_t cap) {
+  size_t di = 0;
+  for (size_t si = 0; src[si] && di + 1 < cap; si++) {
+    if (src[si] == '%' && src[si + 1] && src[si + 2]) {
+      char hx[3] = {src[si + 1], src[si + 2], 0};
+      dst[di++] = (char)strtol(hx, NULL, 16);
+      si += 2;
+    } else if (src[si] == '+') {
+      dst[di++] = ' ';
+    } else {
+      dst[di++] = src[si];
+    }
+  }
+  dst[di] = '\\0';
+}"""
+srv = srv.replace(inc_anchor, inc_anchor + url_dec_helper, 1)
+
+pub_anchor = "    } else { live.rec_frames++; live.rec_bytes += length; }\n  }\n  pthread_cond_broadcast(&live.changed);\n  pthread_mutex_unlock(&live.lock);"
+assert pub_anchor in srv
+feed_snippet = """    } else { live.rec_frames++; live.rec_bytes += length; }
+  }
+  ps4_rtmp_bridge_feed_video(data, length, pts, frame->key);
+  pthread_cond_broadcast(&live.changed);
+  pthread_mutex_unlock(&live.lock);"""
+srv = srv.replace(pub_anchor, feed_snippet, 1)
+
+route_anchor = '  else if (!strcmp(method, "GET") && !strcmp(path, "/status.json")) status(fd);'
+assert route_anchor in srv
+rtmp_routes = route_anchor + """
+  else if (!strcmp(method, "GET") && !strcmp(path, "/rtmp/status")) {
+    char j[320];
+    size_t jn = ps4_rtmp_bridge_status_json(j, sizeof(j));
+    reply(fd, "application/json", j, jn);
+  } else if (!strcmp(method, "POST") && !strncmp(path, "/rtmp/config?url=", 17)) {
+    char decoded[512];
+    oc_urldecode(path + 17, decoded, sizeof(decoded));
+    int rc = ps4_rtmp_bridge_set_config(decoded);
+    if (rc == 0) reply(fd, "application/json", "{\\"ok\\":true}", 11);
+    else reply(fd, "application/json", "{\\"ok\\":false}", 12);
+  } else if (!strcmp(method, "POST") && (!strcmp(path, "/rtmp/start") || !strncmp(path, "/rtmp/start?url=", 16))) {
+    int w = 1280, h = 720, f = 60;
+    unsigned char sps[128], pps[128];
+    size_t sps_len = 0, pps_len = 0;
+    char decoded[512] = {0};
+    if (!strncmp(path, "/rtmp/start?url=", 16)) oc_urldecode(path + 16, decoded, sizeof(decoded));
+    pthread_mutex_lock(&live.lock);
+    if (live.width > 0) w = live.width;
+    if (live.height > 0) h = live.height;
+    if (live.fps > 0) f = live.fps;
+    if (live.sps_len > 0 && live.sps_len <= sizeof sps) { memcpy(sps, live.sps, live.sps_len); sps_len = live.sps_len; }
+    if (live.pps_len > 0 && live.pps_len <= sizeof pps) { memcpy(pps, live.pps, live.pps_len); pps_len = live.pps_len; }
+    live.key_request = 1;
+    pthread_mutex_unlock(&live.lock);
+    if (sps_len > 0 && pps_len > 0) ps4_rtmp_bridge_set_sps_pps(sps, sps_len, pps, pps_len);
+    orbiscast_audio_udp_start(ORBISCAST_AUDIO_UDP_PORT);
+    int rc = ps4_rtmp_bridge_start(decoded[0] ? decoded : NULL, w, h, f, ORBISCAST_AUDIO_RATE, ORBISCAST_AUDIO_CHANNELS);
+    if (rc == 0) reply(fd, "application/json", "{\\"ok\\":true}", 11);
+    else reply(fd, "application/json", "{\\"ok\\":false}", 12);
+  } else if (!strcmp(method, "POST") && !strcmp(path, "/rtmp/stop")) {
+    ps4_rtmp_bridge_stop();
+    reply(fd, "application/json", "{\\"ok\\":true}", 11);
+  }"""
+srv = srv.replace(route_anchor, rtmp_routes, 1)
+
+stop_anchor = "void pbs_h264_server_stop(void) {"
+assert stop_anchor in srv
+srv = srv.replace(stop_anchor, stop_anchor + "\n  ps4_rtmp_bridge_stop();\n  orbiscast_audio_udp_stop();", 1)
+open(srv_path, "w", encoding="utf-8").write(srv)
+
+# 4. Add OrbisCast sources + vo-aacenc flags to payload/build.sh
+bld = open(bld_path, "r", encoding="utf-8").read()
+src_anchor = '"$root/src/common/http/server.c"'
+assert src_anchor in bld
+bld = bld.replace(
+    src_anchor,
+    src_anchor + ' "$root/src/ps4_stream/amf0.c" "$root/src/ps4_stream/h264_flv.c" "$root/src/ps4_stream/rtmp_client.c" "$root/src/ps4_stream/rtmp_bridge.c" "$root/src/ps4_stream/aac_udp.c" /opt/vo-aacenc/lib/libvo-aacenc.a',
+    1,
+)
+bld = bld.replace(
+    'includes=(-I"$root/src" -I"$root/build/generated")',
+    'includes=(-I"$root/src" -I"$root/build/generated" -I/opt/vo-aacenc/include -DORBISCAST_HAS_VO_AACENC=1)',
+    1,
+)
+open(bld_path, "w", encoding="utf-8").write(bld)
+PY
+
+tar -C "$TMP_STAGE" -czf - payload tools plugin launcher assets | ssh -o BatchMode=yes "$DOCKER_HOST_SSH" "
+  set -euo pipefail
+  docker run --rm -v /tmp/orbiscast-rel:/work ps4-stream-builder:latest bash -c 'rm -rf /work/* && chmod 777 /work' 2>/dev/null || mkdir -p /tmp/orbiscast-rel
+  tar -xzf - -C /tmp/orbiscast-rel
+  docker run --rm -v /tmp/orbiscast-rel:/work \
+    -e PS4_PAYLOAD_SDK=/opt/ps4-payload-sdk/ps4-payload-sdk \
+    -e OO_PS4_TOOLCHAIN=/opt/OpenOrbis-PS4-Toolchain/OpenOrbis/PS4Toolchain \
+    -e GOLDHEN_SDK=/opt/GoldHEN_Plugins_SDK \
+    -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
+    ps4-stream-builder:latest bash -c '
+      set -euo pipefail
+      mkdir -p /work/out /work/stage/sce_sys/about /work/stage/sce_module
+
+      echo \"=== [1/3] Building orbiscast-daemon.elf ===\"
+      bash payload/build.sh ps4 stream
+      cp payload/build/ps4/pbs-remote-stream.elf /work/out/orbiscast-daemon.elf
+
+      echo \"=== [2/3] Building orbiscast_audio_tap.prx ===\"
+      TC=\$OO_PS4_TOOLCHAIN
+      GH=\$GOLDHEN_SDK
+      clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
+        -D__FINAL__=1 -D__USE_PRINTF__ -D_BSD_SOURCE=1 -D__BSD_VISIBLE=1 -D__PS4__=1 -DOO=1 -D__OPENORBIS__=1 \
+        -isysroot \$TC -isystem \$TC/include -I\$GH/include \
+        -c /work/plugin/orbiscast_audio_tap.c -o /work/out/audio_tap.o
+      ld.lld -m elf_x86_64 -pie -e _init --script \$TC/link.x --eh-frame-hdr \
+        -L\$TC/lib -L\$GH \
+        /work/out/audio_tap.o \$GH/build/crtprx.o \$GH/libGoldHEN_Hook.a \
+        -lSceLibcInternal -lkernel -lSceSysmodule -lSceNet \
+        -o /work/out/audio_tap.elf
+      \$TC/bin/linux/create-fself -in /work/out/audio_tap.elf --out /work/out/audio_tap.oelf --lib /work/out/orbiscast_audio_tap.prx --paid 0x3800000000000011
+
+      echo \"=== [3/3] Building OrbisCast .pkg ===\"
+      clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
+        -isysroot \$TC -isystem \$TC/include \
+        -c /work/launcher/main.c -o /work/out/launcher.o
+      ld.lld -m elf_x86_64 -pie --script \$TC/link.x --eh-frame-hdr \
+        -L\$TC/lib /work/out/launcher.o \$TC/lib/crt1.o \
+        -lc -lkernel -lSceNet -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog \
+        -o /work/out/launcher.elf
+      \$TC/bin/linux/create-fself -in /work/out/launcher.elf --out /work/out/launcher.oelf --eboot /work/stage/eboot.bin --paid 0x3800000000000011
+
+      PKGT=\$TC/bin/linux/PkgTool.Core
+      \$PKGT sfo_new /work/stage/sce_sys/param.sfo
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo APP_TYPE --type Integer --maxsize 4 --value 1
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo APP_VER --type Utf8 --maxsize 8 --value $APP_VER
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo ATTRIBUTE --type Integer --maxsize 4 --value 0
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo CATEGORY --type Utf8 --maxsize 4 --value gd
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value $CONTENT_ID
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo SYSTEM_VER --type Integer --maxsize 4 --value 0
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value OrbisCast
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo TITLE_ID --type Utf8 --maxsize 12 --value ORBC00001
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo VERSION --type Utf8 --maxsize 8 --value 01.00
+
+      cp /work/assets/icon0.png /work/stage/sce_sys/icon0.png
+      cp /work/assets/pic1.png /work/stage/sce_sys/pic1.png
+      cp \$TC/src/modules/libc.prx /work/stage/sce_module/libc.prx
+      cp \$TC/src/modules/libSceFios2.prx /work/stage/sce_module/libSceFios2.prx
+      cp \$TC/samples/dialogs/sce_sys/about/right.sprx /work/stage/sce_sys/about/right.sprx
+      cp /work/out/orbiscast-daemon.elf /work/stage/orbiscast-daemon.elf
+      cp /work/out/orbiscast_audio_tap.prx /work/stage/orbiscast_audio_tap.prx
+
+      \$TC/bin/linux/create-gp4 -out /work/stage/pkg.gp4 --content-id=$CONTENT_ID \
+        --files \"eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx orbiscast-daemon.elf orbiscast_audio_tap.prx\"
+      (cd /work/stage && \$PKGT pkg_build /work/stage/pkg.gp4 /work/out)
+      mv /work/out/$CONTENT_ID.pkg /work/out/OrbisCast-v$VERSION.pkg
+      \$PKGT pkg_validate /work/out/OrbisCast-v$VERSION.pkg
+      ls -lh /work/out/orbiscast-daemon.elf /work/out/orbiscast_audio_tap.prx /work/out/OrbisCast-v$VERSION.pkg
+    '
+"
+
+scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/orbiscast-daemon.elf" "$OUT_DIR/"
+scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/orbiscast_audio_tap.prx" "$OUT_DIR/"
+scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/OrbisCast-v$VERSION.pkg" "$OUT_DIR/"
+(cd "$OUT_DIR" && shasum -a 256 orbiscast-daemon.elf orbiscast_audio_tap.prx "OrbisCast-v$VERSION.pkg" > SHA256SUMS.txt)
+cat "$OUT_DIR/SHA256SUMS.txt"

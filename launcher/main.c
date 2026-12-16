@@ -1,0 +1,174 @@
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <orbis/CommonDialog.h>
+#include <orbis/Sysmodule.h>
+#include <orbis/SystemService.h>
+#include <orbis/UserService.h>
+
+typedef struct {
+  OrbisCommonDialogBaseParam base;
+  uint64_t size;
+  int32_t mode;
+  int32_t user_id;
+  const char *url;
+  void *callback_init;
+  uint16_t width, height, pos_x, pos_y;
+  uint32_t parts;
+  uint32_t pad0;
+  void *header_param;
+  void *ime_param;
+  void *webview_param;
+  uint32_t animation;
+  uint8_t reserved[202];
+  uint16_t pad1;
+} oc_web_dialog_param_t;
+_Static_assert(sizeof(oc_web_dialog_param_t) == 328, "web dialog param size");
+
+int sceWebBrowserDialogInitialize(void);
+int sceWebBrowserDialogOpen(oc_web_dialog_param_t *param);
+int sceWebBrowserDialogUpdateStatus(void);
+int sceWebBrowserDialogTerminate(void);
+
+static int copy_file(const char *src, const char *dst) {
+  int in = open(src, O_RDONLY);
+  if (in < 0) return -1;
+  int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+  if (out < 0) {
+    close(in);
+    return -1;
+  }
+  char buf[32768];
+  ssize_t n;
+  while ((n = read(in, buf, sizeof(buf))) > 0) {
+    ssize_t off = 0;
+    while (off < n) {
+      ssize_t w = write(out, buf + off, (size_t)(n - off));
+      if (w <= 0) {
+        close(in);
+        close(out);
+        return -1;
+      }
+      off += w;
+    }
+  }
+  close(in);
+  close(out);
+  return 0;
+}
+
+static void register_goldhen_plugin(void) {
+  const char *ini = "/data/GoldHEN/plugins.ini";
+  const char *entry = "/data/GoldHEN/plugins/orbiscast_audio_tap.prx";
+  FILE *f = fopen(ini, "r");
+  if (f) {
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+      if (strstr(line, "orbiscast_audio_tap.prx")) {
+        fclose(f);
+        return;
+      }
+    }
+    fclose(f);
+  }
+  f = fopen(ini, "a");
+  if (f) {
+    fprintf(f, "\n[default]\n%s\n", entry);
+    fclose(f);
+  }
+}
+
+static int port_open_local(uint16_t port) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return 0;
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof(a));
+  a.sin_family = AF_INET;
+  a.sin_port = htons(port);
+  inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+  int ok = (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0);
+  close(fd);
+  return ok;
+}
+
+static void launch_daemon_via_binloader(const char *elf_path) {
+  if (port_open_local(7520)) {
+    return;
+  }
+  int in = open(elf_path, O_RDONLY);
+  if (in < 0) return;
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    close(in);
+    return;
+  }
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof(a));
+  a.sin_family = AF_INET;
+  a.sin_port = htons(9090);
+  inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+  if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0) {
+    char buf[32768];
+    ssize_t n;
+    while ((n = read(in, buf, sizeof(buf))) > 0) {
+      ssize_t off = 0;
+      while (off < n) {
+        ssize_t w = send(fd, buf + off, (size_t)(n - off), 0);
+        if (w <= 0) break;
+        off += w;
+      }
+    }
+  }
+  close(fd);
+  close(in);
+  for (int i = 0; i < 20; i++) {
+    if (port_open_local(7520)) break;
+    usleep(250000);
+  }
+}
+
+int main(void) {
+  sceSysmoduleLoadModule(ORBIS_SYSMODULE_WEB_BROWSER_DIALOG);
+  sceCommonDialogInitialize();
+  sceUserServiceInitialize(NULL);
+
+  mkdir("/data/orbiscast", 0755);
+  mkdir("/data/GoldHEN", 0755);
+  mkdir("/data/GoldHEN/plugins", 0755);
+
+  copy_file("/app0/orbiscast_audio_tap.prx", "/data/GoldHEN/plugins/orbiscast_audio_tap.prx");
+  register_goldhen_plugin();
+  copy_file("/app0/orbiscast-daemon.elf", "/data/orbiscast/orbiscast-daemon.elf");
+  launch_daemon_via_binloader("/data/orbiscast/orbiscast-daemon.elf");
+
+  int32_t user_id = 0;
+  sceUserServiceGetInitialUser(&user_id);
+
+  oc_web_dialog_param_t param;
+  memset(&param, 0, sizeof(param));
+  param.base.size = (uint32_t)sizeof(param.base);
+  param.base.magic = (uint32_t)(ORBIS_COMMON_DIALOG_MAGIC_NUMBER + (uint64_t)(uintptr_t)&param.base);
+  param.size = sizeof(param);
+  param.mode = 1;
+  param.user_id = user_id;
+  param.url = "http://127.0.0.1:7520/";
+
+  if (sceWebBrowserDialogInitialize() >= 0) {
+    if (sceWebBrowserDialogOpen(&param) >= 0) {
+      while (sceWebBrowserDialogUpdateStatus() == ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
+        usleep(50000);
+      }
+    }
+    sceWebBrowserDialogTerminate();
+  }
+
+  sceSystemServiceLoadExec("exit", NULL);
+  return 0;
+}

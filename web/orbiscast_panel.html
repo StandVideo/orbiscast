@@ -1,0 +1,61 @@
+<section id="orbiscast-rtmp" style="margin:14px auto;max-width:960px;padding:16px 20px;border-radius:14px;background:linear-gradient(135deg,#0c1629,#102342);border:1px solid #1e3a6d;color:#e8f1ff;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.35)">
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+    <div style="display:flex;align-items:center;gap:10px">
+      <strong style="font-size:16px;letter-spacing:.3px">OrbisCast RTMP Broadcast</strong>
+      <span id="oc-badge" style="padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#1e293b;color:#94a3b8">IDLE</span>
+    </div>
+    <div id="oc-stats" style="font-size:12px;color:#93c5fd">Video: 0 · Audio: 0 · Dropped: 0</div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+    <select id="oc-preset" style="padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc">
+      <option value="rtmp://live.twitch.tv/app/">Twitch</option>
+      <option value="rtmp://a.rtmp.youtube.com/live2/">YouTube</option>
+      <option value="">Custom RTMP URL</option>
+    </select>
+    <input id="oc-key" type="password" placeholder="Stream Key (or full rtmp:// URL for Custom)" style="flex:1;min-width:220px;padding:8px 12px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc" />
+    <button id="oc-save" style="padding:8px 14px;border-radius:8px;border:1px solid #38bdf8;background:transparent;color:#38bdf8;cursor:pointer;font-weight:600">Save</button>
+    <button id="oc-toggle" style="padding:8px 18px;border-radius:8px;border:none;background:#2563eb;color:#fff;cursor:pointer;font-weight:600">Go Live</button>
+  </div>
+  <div id="oc-msg" style="margin-top:8px;font-size:12px;color:#cbd5e1"></div>
+</section>
+<script>
+(function(){
+  const preset=document.getElementById('oc-preset'), key=document.getElementById('oc-key'),
+        save=document.getElementById('oc-save'), toggle=document.getElementById('oc-toggle'),
+        badge=document.getElementById('oc-badge'), stats=document.getElementById('oc-stats'),
+        msg=document.getElementById('oc-msg');
+  let active=false;
+  function buildUrl(){ const v=key.value.trim(); if(!v) return ''; return preset.value ? (preset.value + v) : v; }
+  async function refresh(){
+    try{
+      const r=await fetch('/rtmp/status'), s=await r.json();
+      active=!!s.active;
+      badge.textContent=s.connected?'LIVE':(s.active?'CONNECTING':'IDLE');
+      badge.style.background=s.connected?'#dc2626':(s.active?'#d97706':'#1e293b');
+      badge.style.color='#fff';
+      toggle.textContent=active?'Stop Broadcast':'Go Live';
+      toggle.style.background=active?'#dc2626':'#2563eb';
+      stats.textContent='Video: '+s.frames_sent+' · Audio: '+(s.audio_sent||0)+' · Dropped: '+s.frames_dropped+' · '+(s.configured?'Key saved':'No key saved');
+      if(s.last_error) msg.textContent='Last RTMP error: '+s.last_error;
+    }catch(e){}
+  }
+  save.onclick=async()=>{
+    const u=buildUrl(); if(!u){ msg.textContent='Enter a stream key or RTMP URL first.'; return; }
+    const r=await fetch('/rtmp/config?url='+encodeURIComponent(u),{method:'POST'});
+    const j=await r.json(); msg.textContent=j.ok?'Saved to /data/orbiscast/rtmp.cfg (0600).':'Invalid RTMP URL.';
+    key.value=''; refresh();
+  };
+  toggle.onclick=async()=>{
+    if(active){
+      await fetch('/rtmp/stop',{method:'POST'}); msg.textContent='Broadcast stopped.';
+    }else{
+      const u=buildUrl();
+      const q=u?('?url='+encodeURIComponent(u)):'';
+      const r=await fetch('/rtmp/start'+q,{method:'POST'});
+      const j=await r.json(); msg.textContent=j.ok?'Broadcast started.':'Failed to start (save a stream key first).';
+    }
+    refresh();
+  };
+  setInterval(refresh, 1500); refresh();
+})();
+</script>
