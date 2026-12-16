@@ -6,14 +6,14 @@ postinstall = "hk install --mise"
 
 [tasks.syntax-format]
 run = """
-cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only src/*.c tests/*.c
+cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only src/*.c src/rtmp/*.c tests/*.c
 bash scripts/check-format.sh
 """
 
 [tasks.test]
 run = """
 mkdir -p build
-cc -std=c11 -Wall -Wextra -Werror -pedantic src/*.c tests/*.c -o build/ps4-stream-tests
+cc -std=c11 -Wall -Wextra -Werror -pedantic src/*.c src/rtmp/*.c tests/*.c -lpthread -o build/ps4-stream-tests
 ./build/ps4-stream-tests
 """
 

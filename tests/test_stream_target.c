@@ -2,6 +2,8 @@
 
 #include <assert.h>
 
+int run_rtmp_tests(void);
+
 int main(void)
 {
     assert(ps4_stream_target_supported("rtmp://<ingest-host>/live/<STREAM_KEY>"));
@@ -10,5 +12,6 @@ int main(void)
     assert(!ps4_stream_target_supported("file:///tmp/stream"));
     assert(!ps4_stream_target_supported(""));
     assert(!ps4_stream_target_supported(0));
+    assert(run_rtmp_tests() == 0);
     return 0;
 }
