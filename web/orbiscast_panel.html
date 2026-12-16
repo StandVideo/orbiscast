@@ -1,31 +1,202 @@
-<section id="orbiscast-rtmp" style="margin:14px auto;max-width:960px;padding:16px 20px;border-radius:14px;background:linear-gradient(135deg,#0c1629,#102342);border:1px solid #1e3a6d;color:#e8f1ff;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.35)">
-  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+<section id="orbiscast-studio" style="margin:14px auto;max-width:1040px;padding:18px 22px;border-radius:16px;background:linear-gradient(135deg,#091120,#0f1f3d);border:1px solid #1e3a6d;color:#e8f1ff;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 12px 32px rgba(0,0,0,.4)">
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:14px">
     <div style="display:flex;align-items:center;gap:10px">
-      <strong style="font-size:16px;letter-spacing:.3px">OrbisCast RTMP Broadcast</strong>
-      <span id="oc-badge" style="padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#1e293b;color:#94a3b8">IDLE</span>
+      <strong style="font-size:17px;letter-spacing:.3px">OrbisCast Broadcast Studio</strong>
+      <span id="oc-badge" style="padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;background:#1e293b;color:#94a3b8">IDLE</span>
+      <span id="oc-uptime" style="font-size:12px;color:#93c5fd;font-variant-numeric:tabular-nums">00:00:00</span>
     </div>
-    <div id="oc-stats" style="font-size:12px;color:#93c5fd">Video: 0 · Audio: 0 · Dropped: 0</div>
+    <div id="oc-stats" style="font-size:12px;color:#93c5fd">Video: 0 · Audio: 0 · 0 kbps · Dropped: 0</div>
   </div>
-  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-    <select id="oc-preset" style="padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc">
-      <option value="rtmp://live.twitch.tv/app/">Twitch</option>
-      <option value="rtmp://a.rtmp.youtube.com/live2/">YouTube</option>
-      <option value="">Custom RTMP URL</option>
-    </select>
-    <input id="oc-key" type="password" placeholder="Stream Key (or full rtmp:// URL for Custom)" style="flex:1;min-width:220px;padding:8px 12px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc" />
-    <button id="oc-save" style="padding:8px 14px;border-radius:8px;border:1px solid #38bdf8;background:transparent;color:#38bdf8;cursor:pointer;font-weight:600">Save</button>
-    <button id="oc-toggle" style="padding:8px 18px;border-radius:8px;border:none;background:#2563eb;color:#fff;cursor:pointer;font-weight:600">Go Live</button>
+
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px">
+    <div style="background:rgba(15,23,42,.65);border:1px solid #1e293b;border-radius:12px;padding:14px">
+      <div style="font-size:12px;font-weight:700;color:#60a5fa;margin-bottom:8px;text-transform:uppercase">1. Broadcast Target &amp; Controls</div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <select id="oc-preset" style="padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc">
+          <option value="rtmp://ingest.global-contribute.live-video.net/app/">Twitch (Global)</option>
+          <option value="rtmp://a.rtmp.youtube.com/live2/">YouTube Live</option>
+          <option value="rtmp://live-push.bilivideo.com/live-bvc/">Bilibili</option>
+          <option value="">Custom RTMP URL</option>
+        </select>
+        <input id="oc-key" type="password" placeholder="Stream Key or full rtmp:// URL" style="flex:1;min-width:160px;padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc" />
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button id="oc-save" style="padding:8px 14px;border-radius:8px;border:1px solid #38bdf8;background:transparent;color:#38bdf8;cursor:pointer;font-weight:600">Save Key</button>
+        <button id="oc-toggle" style="flex:1;padding:8px 16px;border-radius:8px;border:none;background:#2563eb;color:#fff;cursor:pointer;font-weight:700">Go Live</button>
+        <button id="oc-clip" style="padding:8px 12px;border-radius:8px;border:1px solid #a855f7;background:transparent;color:#c084fc;cursor:pointer;font-weight:600;display:none">Clip 30s</button>
+      </div>
+      <div id="oc-msg" style="margin-top:8px;font-size:12px;color:#cbd5e1;min-height:16px"></div>
+    </div>
+
+    <div style="background:rgba(15,23,42,.65);border:1px solid #1e293b;border-radius:12px;padding:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <span style="font-size:12px;font-weight:700;color:#c084fc;text-transform:uppercase">2. Twitch OAuth Device Login</span>
+        <span id="oc-tw-user" style="font-size:12px;color:#94a3b8">Not connected</span>
+      </div>
+      <div id="oc-tw-setup" style="display:flex;gap:6px;margin-bottom:8px">
+        <input id="oc-tw-cid" type="text" placeholder="Twitch Client ID (from dev.twitch.tv)" style="flex:1;padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:12px" />
+        <button id="oc-tw-login" style="padding:7px 12px;border-radius:8px;border:none;background:#9146ff;color:#fff;cursor:pointer;font-weight:600;font-size:12px">Login</button>
+        <button id="oc-tw-logout" style="padding:7px 10px;border-radius:8px;border:1px solid #475569;background:transparent;color:#94a3b8;cursor:pointer;font-size:12px;display:none">Logout</button>
+      </div>
+      <div id="oc-tw-code" style="font-size:12px;color:#e9d5ff;margin-bottom:8px;display:none"></div>
+      <div id="oc-tw-meta" style="display:none;flex-direction:column;gap:6px">
+        <div style="display:flex;gap:6px">
+          <input id="oc-tw-title" type="text" placeholder="Stream Title" style="flex:1;padding:6px 9px;border-radius:7px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:12px" />
+          <input id="oc-tw-game" type="text" placeholder="Category / Game" style="width:140px;padding:6px 9px;border-radius:7px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:12px" />
+          <button id="oc-tw-apply" style="padding:6px 10px;border-radius:7px;border:none;background:#7c3aed;color:#fff;cursor:pointer;font-size:12px;font-weight:600">Update</button>
+        </div>
+        <div id="oc-chat-box" style="height:86px;overflow-y:auto;background:#020617;border:1px solid #1e293b;border-radius:8px;padding:6px 8px;font-size:11px;line-height:1.4;color:#cbd5e1"></div>
+        <div style="display:flex;gap:6px">
+          <input id="oc-chat-in" type="text" placeholder="Send message to Twitch chat..." style="flex:1;padding:6px 9px;border-radius:7px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:12px" />
+          <button id="oc-chat-send" style="padding:6px 10px;border-radius:7px;border:none;background:#2563eb;color:#fff;cursor:pointer;font-size:12px">Send</button>
+        </div>
+      </div>
+    </div>
   </div>
-  <div id="oc-msg" style="margin-top:8px;font-size:12px;color:#cbd5e1"></div>
 </section>
 <script>
 (function(){
-  const preset=document.getElementById('oc-preset'), key=document.getElementById('oc-key'),
-        save=document.getElementById('oc-save'), toggle=document.getElementById('oc-toggle'),
-        badge=document.getElementById('oc-badge'), stats=document.getElementById('oc-stats'),
-        msg=document.getElementById('oc-msg');
-  let active=false;
+  const $ = id => document.getElementById(id);
+  const preset=$('oc-preset'), key=$('oc-key'), save=$('oc-save'), toggle=$('oc-toggle'),
+        clip=$('oc-clip'), badge=$('oc-badge'), uptime=$('oc-uptime'), stats=$('oc-stats'), msg=$('oc-msg'),
+        twCid=$('oc-tw-cid'), twLogin=$('oc-tw-login'), twLogout=$('oc-tw-logout'), twUser=$('oc-tw-user'),
+        twCode=$('oc-tw-code'), twMeta=$('oc-tw-meta'), twTitle=$('oc-tw-title'), twGame=$('oc-tw-game'),
+        twApply=$('oc-tw-apply'), chatBox=$('oc-chat-box'), chatIn=$('oc-chat-in'), chatSend=$('oc-chat-send');
+  const TW_SCOPES = 'channel:read:stream_key channel:manage:broadcast clips:edit user:write:chat';
+  let active = false, chatWs = null, pollTimer = null;
+
+  function fmtTime(s){
+    const h=String(Math.floor(s/3600)).padStart(2,'0'), m=String(Math.floor((s%3600)/60)).padStart(2,'0'), sc=String(s%60).padStart(2,'0');
+    return h+':'+m+':'+sc;
+  }
   function buildUrl(){ const v=key.value.trim(); if(!v) return ''; return preset.value ? (preset.value + v) : v; }
+  function getAuth(){ try{ return JSON.parse(localStorage.getItem('orbiscast_tw')||'null'); }catch(e){ return null; } }
+  function setAuth(v){ if(v) localStorage.setItem('orbiscast_tw', JSON.stringify(v)); else localStorage.removeItem('orbiscast_tw'); }
+
+  async function helix(method, path, body){
+    const a = getAuth(); if(!a) return null;
+    const r = await fetch('https://api.twitch.tv/helix/' + path, {
+      method,
+      headers: Object.assign({'Authorization':'Bearer '+a.token, 'Client-Id':a.cid}, body ? {'Content-Type':'application/json'} : {}),
+      body: body ? JSON.stringify(body) : undefined
+    });
+    if(r.status === 204) return {};
+    return r.json().catch(()=>null);
+  }
+
+  function connectChat(login){
+    if(chatWs){ try{ chatWs.close(); }catch(e){} chatWs=null; }
+    if(!login) return;
+    chatBox.textContent = '';
+    const ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+    chatWs = ws;
+    ws.onopen = () => { ws.send('NICK justinfan'+Math.floor(10000+Math.random()*89999)); ws.send('JOIN #'+login.toLowerCase()); };
+    ws.onmessage = e => {
+      for(const line of e.data.split('\r\n')){
+        if(line.startsWith('PING')) ws.send('PONG :tmi.twitch.tv');
+        const m = line.match(/^:([^!]+)![^ ]+ PRIVMSG #[^ ]+ :(.*)$/);
+        if(m){
+          const div = document.createElement('div');
+          const b = document.createElement('b'); b.style.color='#93c5fd'; b.textContent=m[1]+': ';
+          div.appendChild(b); div.appendChild(document.createTextNode(m[2]));
+          chatBox.appendChild(div);
+          while(chatBox.children.length > 60) chatBox.removeChild(chatBox.firstChild);
+          chatBox.scrollTop = chatBox.scrollHeight;
+        }
+      }
+    };
+  }
+
+  async function syncTwitchAccount(){
+    const a = getAuth();
+    if(a && a.cid) twCid.value = a.cid;
+    if(!a || !a.token){
+      twUser.textContent = 'Not connected'; twLogout.style.display='none'; twMeta.style.display='none'; clip.style.display='none';
+      return;
+    }
+    const u = await helix('GET', 'users');
+    if(!u || !u.data || !u.data[0]){ twUser.textContent='Token expired'; return; }
+    a.id = u.data[0].id; a.login = u.data[0].login; setAuth(a);
+    twUser.textContent = '@' + a.login;
+    twLogout.style.display = 'inline-block';
+    twMeta.style.display = 'flex';
+    clip.style.display = 'inline-block';
+
+    const sk = await helix('GET', 'streams/key?broadcaster_id=' + encodeURIComponent(a.id));
+    if(sk && sk.data && sk.data[0] && sk.data[0].stream_key){
+      const full = 'rtmp://ingest.global-contribute.live-video.net/app/' + sk.data[0].stream_key;
+      await fetch('/rtmp/config?url=' + encodeURIComponent(full), {method:'POST'});
+      msg.textContent = 'Twitch stream key synced to PS4 (0600).';
+    }
+    const ch = await helix('GET', 'channels?broadcaster_id=' + encodeURIComponent(a.id));
+    if(ch && ch.data && ch.data[0]){ twTitle.value = ch.data[0].title || ''; twGame.value = ch.data[0].game_name || ''; }
+    connectChat(a.login);
+  }
+
+  twLogin.onclick = async () => {
+    const cid = twCid.value.trim();
+    if(!cid){ msg.textContent = 'Enter your Twitch Client ID first (dev.twitch.tv).'; return; }
+    localStorage.setItem('orbiscast_tw_cid', cid);
+    const body = new URLSearchParams({client_id: cid, scopes: TW_SCOPES});
+    const r = await fetch('https://id.twitch.tv/oauth2/device', {method:'POST', body});
+    const d = await r.json();
+    if(!d.device_code){ msg.textContent = 'Device login failed: ' + (d.message || r.status); return; }
+    twCode.style.display = 'block';
+    twCode.textContent = '';
+    const link = document.createElement('a');
+    link.href = d.verification_uri || 'https://www.twitch.tv/activate';
+    link.target = '_blank'; link.style.color = '#38bdf8';
+    link.textContent = link.href;
+    twCode.appendChild(document.createTextNode('Open '));
+    twCode.appendChild(link);
+    twCode.appendChild(document.createTextNode(' and enter code: ' + d.user_code));
+
+    if(pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      const tb = new URLSearchParams({client_id: cid, scopes: TW_SCOPES, device_code: d.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code'});
+      const tr = await fetch('https://id.twitch.tv/oauth2/token', {method:'POST', body: tb});
+      const td = await tr.json();
+      if(tr.ok && td.access_token){
+        clearInterval(pollTimer); pollTimer = null;
+        twCode.style.display = 'none';
+        setAuth({cid, token: td.access_token, refresh: td.refresh_token || ''});
+        await syncTwitchAccount();
+      }
+    }, Math.max(5, d.interval || 5) * 1000);
+  };
+
+  twLogout.onclick = () => {
+    setAuth(null);
+    if(chatWs){ try{ chatWs.close(); }catch(e){} chatWs=null; }
+    syncTwitchAccount();
+  };
+
+  twApply.onclick = async () => {
+    const a = getAuth(); if(!a || !a.id) return;
+    const payload = {title: twTitle.value.trim()};
+    const g = twGame.value.trim();
+    if(g){
+      const sr = await helix('GET', 'search/categories?first=1&query=' + encodeURIComponent(g));
+      if(sr && sr.data && sr.data[0]) payload.game_id = sr.data[0].id;
+    }
+    await helix('PATCH', 'channels?broadcaster_id=' + encodeURIComponent(a.id), payload);
+    msg.textContent = 'Updated Twitch title & category.';
+  };
+
+  clip.onclick = async () => {
+    const a = getAuth(); if(!a || !a.id) return;
+    const cr = await helix('POST', 'clips?broadcaster_id=' + encodeURIComponent(a.id));
+    if(cr && cr.data && cr.data[0]) msg.textContent = 'Clip created: ' + cr.data[0].edit_url;
+    else msg.textContent = 'Clip failed (must be live on Twitch).';
+  };
+
+  chatSend.onclick = async () => {
+    const a = getAuth(), txt = chatIn.value.trim();
+    if(!a || !a.id || !txt) return;
+    await helix('POST', 'chat/messages', {broadcaster_id: a.id, sender_id: a.id, message: txt});
+    chatIn.value = '';
+  };
+
   async function refresh(){
     try{
       const r=await fetch('/rtmp/status'), s=await r.json();
@@ -33,10 +204,11 @@
       badge.textContent=s.connected?'LIVE':(s.active?'CONNECTING':'IDLE');
       badge.style.background=s.connected?'#dc2626':(s.active?'#d97706':'#1e293b');
       badge.style.color='#fff';
+      uptime.textContent=fmtTime(s.uptime_s||0);
       toggle.textContent=active?'Stop Broadcast':'Go Live';
       toggle.style.background=active?'#dc2626':'#2563eb';
-      stats.textContent='Video: '+s.frames_sent+' · Audio: '+(s.audio_sent||0)+' · Dropped: '+s.frames_dropped+' · '+(s.configured?'Key saved':'No key saved');
-      if(s.last_error) msg.textContent='Last RTMP error: '+s.last_error;
+      stats.textContent='Video: '+s.frames_sent+' · Audio: '+(s.audio_sent||0)+' · '+(s.kbps||0)+' kbps · Dropped: '+s.frames_dropped+(s.reconnects?(' · Reconnects: '+s.reconnects):'')+' · '+(s.configured?'Key saved':'No key');
+      if(s.last_error) msg.textContent='RTMP status code: '+s.last_error;
     }catch(e){}
   }
   save.onclick=async()=>{
@@ -52,10 +224,13 @@
       const u=buildUrl();
       const q=u?('?url='+encodeURIComponent(u)):'';
       const r=await fetch('/rtmp/start'+q,{method:'POST'});
-      const j=await r.json(); msg.textContent=j.ok?'Broadcast started.':'Failed to start (save a stream key first).';
+      const j=await r.json(); msg.textContent=j.ok?'Broadcast started.':'Failed to start (login or save stream key first).';
     }
     refresh();
   };
+  const savedCid = localStorage.getItem('orbiscast_tw_cid');
+  if(savedCid && !twCid.value) twCid.value = savedCid;
+  syncTwitchAccount();
   setInterval(refresh, 1500); refresh();
 })();
 </script>

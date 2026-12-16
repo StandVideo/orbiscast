@@ -9,9 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define RTMP_RING_SLOTS 32
+#define RTMP_MAX_RECONNECTS 5
 #define ORBISCAST_DIR "/data/orbiscast"
 #define ORBISCAST_CFG "/data/orbiscast/rtmp.cfg"
 #define ORBISCAST_STATE "/data/orbiscast/streaming"
@@ -48,6 +50,8 @@ static struct {
   uint64_t audio_sent;
   uint64_t frames_dropped;
   uint64_t bytes_sent;
+  uint64_t started_ms;
+  uint32_t reconnects;
   int last_error;
   int wait_keyframe;
   int has_base_pts;
@@ -60,6 +64,12 @@ static struct {
     .lock = PTHREAD_MUTEX_INITIALIZER,
     .cond = PTHREAD_COND_INITIALIZER,
 };
+
+static uint64_t mono_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000u);
+}
 
 static void load_saved_config_locked(void) {
   if (bridge.config_loaded) {
@@ -154,6 +164,21 @@ void ps4_rtmp_bridge_set_sps_pps(const uint8_t *sps, size_t sps_len, const uint8
   pthread_mutex_unlock(&bridge.lock);
 }
 
+static int sleep_interruptible_ms(int ms) {
+  int steps = ms / 100;
+  for (int i = 0; i < steps; i++) {
+    pthread_mutex_lock(&bridge.lock);
+    int stop = bridge.stopping;
+    pthread_mutex_unlock(&bridge.lock);
+    if (stop) {
+      return 1;
+    }
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 100000000L};
+    nanosleep(&ts, NULL);
+  }
+  return 0;
+}
+
 static void *rtmp_worker_main(void *arg) {
   (void)arg;
   char url[512];
@@ -167,87 +192,126 @@ static void *rtmp_worker_main(void *arg) {
   audio_channels = bridge.audio_channels;
   pthread_mutex_unlock(&bridge.lock);
 
-  ps4_rtmp_t client;
-  if (ps4_rtmp_connect(&client, url, width, height, fps, audio_rate, audio_channels) != 0) {
-    pthread_mutex_lock(&bridge.lock);
-    bridge.last_error = -1;
-    bridge.active = 0;
-    pthread_mutex_unlock(&bridge.lock);
-    write_state_marker(0);
-    return NULL;
-  }
-
-  pthread_mutex_lock(&bridge.lock);
-  if (bridge.sps_len >= 4 && bridge.pps_len > 0) {
-    memcpy(client.h264.sps, bridge.sps, bridge.sps_len);
-    client.h264.sps_len = bridge.sps_len;
-    memcpy(client.h264.pps, bridge.pps, bridge.pps_len);
-    client.h264.pps_len = bridge.pps_len;
-    client.h264.config_dirty = 1;
-  }
-  bridge.connected = 1;
-  bridge.last_error = 0;
-  pthread_mutex_unlock(&bridge.lock);
-
   uint8_t *local_buf = NULL;
   size_t local_cap = 0;
+  int attempts = 0;
 
-  for (;;) {
-    pthread_mutex_lock(&bridge.lock);
-    while (bridge.count == 0 && !bridge.stopping) {
-      pthread_cond_wait(&bridge.cond, &bridge.lock);
-    }
-    if (bridge.stopping) {
-      pthread_mutex_unlock(&bridge.lock);
-      break;
-    }
-    rtmp_slot_t *slot = &bridge.ring[bridge.tail];
-    size_t len = slot->len;
-    uint32_t ts_ms = slot->ts_ms;
-    int is_audio = slot->is_audio;
-    if (len > local_cap) {
-      uint8_t *nb = (uint8_t *)realloc(local_buf, len);
-      if (!nb) {
-        bridge.tail = (bridge.tail + 1) % RTMP_RING_SLOTS;
-        bridge.count--;
-        bridge.frames_dropped++;
-        pthread_mutex_unlock(&bridge.lock);
-        continue;
-      }
-      local_buf = nb;
-      local_cap = len;
-    }
-    memcpy(local_buf, slot->data, len);
-    bridge.tail = (bridge.tail + 1) % RTMP_RING_SLOTS;
-    bridge.count--;
-    pthread_mutex_unlock(&bridge.lock);
-
-    int rc = is_audio ? ps4_rtmp_send_aac(&client, local_buf, len, ts_ms)
-                      : ps4_rtmp_send_h264_annexb(&client, local_buf, len, ts_ms);
-    if (rc != 0) {
+  while (attempts <= RTMP_MAX_RECONNECTS) {
+    ps4_rtmp_t client;
+    if (ps4_rtmp_connect(&client, url, width, height, fps, audio_rate, audio_channels) != 0) {
       pthread_mutex_lock(&bridge.lock);
-      bridge.last_error = -2;
+      bridge.last_error = -1;
+      bridge.connected = 0;
+      int stop = bridge.stopping;
       pthread_mutex_unlock(&bridge.lock);
-      break;
+      if (stop || attempts >= RTMP_MAX_RECONNECTS) {
+        break;
+      }
+      attempts++;
+      pthread_mutex_lock(&bridge.lock);
+      bridge.reconnects++;
+      pthread_mutex_unlock(&bridge.lock);
+      if (sleep_interruptible_ms(2000 * attempts)) {
+        break;
+      }
+      continue;
     }
 
     pthread_mutex_lock(&bridge.lock);
-    if (is_audio) {
-      bridge.audio_sent++;
-    } else {
-      bridge.frames_sent++;
+    if (bridge.sps_len >= 4 && bridge.pps_len > 0) {
+      memcpy(client.h264.sps, bridge.sps, bridge.sps_len);
+      client.h264.sps_len = bridge.sps_len;
+      memcpy(client.h264.pps, bridge.pps, bridge.pps_len);
+      client.h264.pps_len = bridge.pps_len;
+      client.h264.config_dirty = 1;
     }
-    bridge.bytes_sent += len;
+    bridge.connected = 1;
+    bridge.last_error = 0;
+    bridge.wait_keyframe = 1;
+    if (bridge.started_ms == 0) {
+      bridge.started_ms = mono_ms();
+    }
     pthread_mutex_unlock(&bridge.lock);
+
+    int send_failed = 0;
+    for (;;) {
+      pthread_mutex_lock(&bridge.lock);
+      while (bridge.count == 0 && !bridge.stopping) {
+        pthread_cond_wait(&bridge.cond, &bridge.lock);
+      }
+      if (bridge.stopping) {
+        pthread_mutex_unlock(&bridge.lock);
+        break;
+      }
+      rtmp_slot_t *slot = &bridge.ring[bridge.tail];
+      size_t len = slot->len;
+      uint32_t ts_ms = slot->ts_ms;
+      int is_audio = slot->is_audio;
+      if (len > local_cap) {
+        uint8_t *nb = (uint8_t *)realloc(local_buf, len);
+        if (!nb) {
+          bridge.tail = (bridge.tail + 1) % RTMP_RING_SLOTS;
+          bridge.count--;
+          bridge.frames_dropped++;
+          pthread_mutex_unlock(&bridge.lock);
+          continue;
+        }
+        local_buf = nb;
+        local_cap = len;
+      }
+      memcpy(local_buf, slot->data, len);
+      bridge.tail = (bridge.tail + 1) % RTMP_RING_SLOTS;
+      bridge.count--;
+      pthread_mutex_unlock(&bridge.lock);
+
+      int rc = is_audio ? ps4_rtmp_send_aac(&client, local_buf, len, ts_ms)
+                        : ps4_rtmp_send_h264_annexb(&client, local_buf, len, ts_ms);
+      if (rc != 0) {
+        pthread_mutex_lock(&bridge.lock);
+        bridge.last_error = -2;
+        bridge.connected = 0;
+        pthread_mutex_unlock(&bridge.lock);
+        send_failed = 1;
+        break;
+      }
+
+      pthread_mutex_lock(&bridge.lock);
+      if (is_audio) {
+        bridge.audio_sent++;
+      } else {
+        bridge.frames_sent++;
+      }
+      bridge.bytes_sent += len;
+      pthread_mutex_unlock(&bridge.lock);
+    }
+
+    ps4_rtmp_close(&client);
+    if (!send_failed) {
+      break;
+    }
+    attempts++;
+    if (attempts > RTMP_MAX_RECONNECTS) {
+      break;
+    }
+    pthread_mutex_lock(&bridge.lock);
+    bridge.reconnects++;
+    bridge.head = 0;
+    bridge.tail = 0;
+    bridge.count = 0;
+    bridge.wait_keyframe = 1;
+    pthread_mutex_unlock(&bridge.lock);
+    if (sleep_interruptible_ms(2000 * attempts)) {
+      break;
+    }
   }
 
   free(local_buf);
-  ps4_rtmp_close(&client);
   write_state_marker(0);
 
   pthread_mutex_lock(&bridge.lock);
   bridge.connected = 0;
   bridge.active = 0;
+  bridge.started_ms = 0;
   pthread_mutex_unlock(&bridge.lock);
   return NULL;
 }
@@ -286,6 +350,8 @@ int ps4_rtmp_bridge_start(const char *url, int width, int height, int fps, int a
   bridge.audio_sent = 0;
   bridge.frames_dropped = 0;
   bridge.bytes_sent = 0;
+  bridge.started_ms = 0;
+  bridge.reconnects = 0;
   bridge.last_error = 0;
   bridge.stopping = 0;
   bridge.connected = 0;
@@ -398,14 +464,20 @@ int ps4_rtmp_bridge_is_active(void) {
 size_t ps4_rtmp_bridge_status_json(char *out, size_t cap) {
   pthread_mutex_lock(&bridge.lock);
   load_saved_config_locked();
+  uint64_t uptime_s = (bridge.connected && bridge.started_ms > 0) ? (mono_ms() - bridge.started_ms) / 1000u : 0;
+  uint64_t kbps = uptime_s > 0 ? (bridge.bytes_sent * 8u) / (uptime_s * 1000u) : 0;
   int n = snprintf(out,
                    cap,
                    "{\"active\":%s,\"connected\":%s,\"configured\":%s,"
+                   "\"uptime_s\":%llu,\"kbps\":%llu,\"reconnects\":%u,"
                    "\"frames_sent\":%llu,\"audio_sent\":%llu,"
                    "\"frames_dropped\":%llu,\"bytes_sent\":%llu,\"last_error\":%d}",
                    bridge.active ? "true" : "false",
                    bridge.connected ? "true" : "false",
                    bridge.saved_url[0] != '\0' ? "true" : "false",
+                   (unsigned long long)uptime_s,
+                   (unsigned long long)kbps,
+                   (unsigned)bridge.reconnects,
                    (unsigned long long)bridge.frames_sent,
                    (unsigned long long)bridge.audio_sent,
                    (unsigned long long)bridge.frames_dropped,

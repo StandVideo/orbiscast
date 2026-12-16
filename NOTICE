@@ -4,6 +4,8 @@ OrbisCast incorporates or builds upon the following open-source projects:
   PS4/PS5 hardware Avcap capture backend, runtime kernel layout discovery, and HTTP viewer.
 - HearBridge-PS4 (https://github.com/X-F1REBALL-X/HearBridge-PS4) — GPL-3.0-or-later
   Reference design for GoldHEN game audio tapping and OpenOrbis launcher packaging.
+- BoneCast (https://github.com/Necrosiak/BoneCast) — GPL-3.0
+  Reference design for Twitch OAuth Device Code login, Helix title/category/clip workflows, and global ingest routing.
 - vo-aacenc (https://github.com/mstorsjo/vo-aacenc) — Apache-2.0
   VisualOn AAC-LC audio encoder library.
 - ps4-payload-dev/sdk (https://github.com/ps4-payload-dev/sdk) — GPL-3.0

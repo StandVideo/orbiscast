@@ -21,10 +21,11 @@ Stream directly from your PS4 to **Twitch**, **YouTube**, or any **RTMP** ingest
 
 `OrbisCast` runs natively on a jailbroken PS4 running GoldHEN. It captures gameplay video straight from the console's hardware H.264 encoder (`libSceAvcap`), taps live 48 kHz stereo game audio via a lightweight GoldHEN plugin (`orbiscast_audio_tap.prx`), encodes audio to AAC-LC on-console (`vo-aacenc`), and muxes FLV/RTMP 1.0 straight to your ingest server on a dedicated non-blocking thread.
 
-- **Zero capture card / zero PC required** — PS4 pushes RTMP directly to `rtmp://live.twitch.tv/app/<STREAM_KEY>` or any custom RTMP server.
+- **Zero capture card / zero PC required** — PS4 pushes RTMP directly to Twitch (`rtmp://ingest.global-contribute.live-video.net/app/`), YouTube, Bilibili, or any custom RTMP server, with automatic exponential-backoff reconnect on network hiccups.
+- **Twitch OAuth Device Login (no key copy-paste)** — inspired by [BoneCast](https://github.com/Necrosiak/BoneCast): sign in via `twitch.tv/activate`, auto-fetch your stream key, edit live **Title & Category**, create **1-click Instant Clips**, and read/send **Twitch Chat** right inside the OrbisCast Web Studio.
 - **Hardware H.264 video** — 1280×720 @ 60 fps hardware-encoded on-console with zero game-thread stalls.
 - **Game audio tap + AAC-LC** — GoldHEN game plugin hooks `sceAudioOutOutput`, streams 48 kHz stereo PCM over loopback UDP (`127.0.0.1:7521`), encoded to 128 kbps AAC-LC inside the daemon.
-- **Built-in Web Control Panel (`http://<PS4_IP>:7520/`)** — manage Twitch/YouTube/Custom RTMP stream keys (stored mode `0600` under `/data/orbiscast/rtmp.cfg`, never echoed back in GET responses), start/stop broadcast, view live preview, and record H.264 clips to PS4 storage.
+- **Built-in Web Studio (`http://<PS4_IP>:7520/`)** — live uptime/bitrate/dropped-frame telemetry, masked key persistence (`/data/orbiscast/rtmp.cfg`, mode `0600`), live preview, and simultaneous on-console H.264 recording.
 - **Single `.pkg` App Tile** — installs the GoldHEN audio plugin, launches the background daemon via BinLoader, and opens the control panel right on your TV (or any LAN browser).
 
 ---
