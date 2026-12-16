@@ -1,0 +1,24 @@
+[tools]
+hk = "2.11.0"
+
+[hooks]
+postinstall = "hk install --mise"
+
+[tasks.syntax-format]
+run = """
+cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only src/*.c tests/*.c
+bash scripts/check-format.sh
+"""
+
+[tasks.test]
+run = """
+mkdir -p build
+cc -std=c11 -Wall -Wextra -Werror -pedantic src/*.c tests/*.c -o build/ps4-stream-tests
+./build/ps4-stream-tests
+"""
+
+[tasks.conventions]
+run = "bash scripts/check-agent-entrypoint.sh ."
+
+[tasks.gate]
+run = ["mise run syntax-format ::: test ::: conventions"]
