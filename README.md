@@ -109,6 +109,14 @@ Outputs `build/ps4/orbiscast-daemon.elf`, `build/ps4/orbiscast_audio_tap.prx`, `
 
 ---
 
+## Known Limitations
+
+- **Mutually exclusive with Remote Play (Chiaki-ng)**: OrbisCast captures through PS4's hardware `libSceAvcap` encoder inside `SceRemotePlay`. Connecting a Remote Play client while OrbisCast is running transfers `Avcap` ownership (`0x80a70008`), causing OrbisCast to cleanly restore credentials and exit without crashing the console.
+- **GoldHEN BinLoader (`9090`)**: Avoid empty TCP port-scans against port `9090` — GoldHEN's BinLoader exits on a 0-byte connection until toggled in GoldHEN Server Settings.
+- **Game Audio Tap (`orbiscast_audio_tap.prx`)**: Only active inside launched game titles (not XMB/system menus); requires GoldHEN **Plugin Loader** enabled.
+
+---
+
 ## License & Acknowledgments
 
 Licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)). See [NOTICE](NOTICE) for third-party licenses and upstream acknowledgments (`seregonwar/PBS-Payload`, `X-F1REBALL-X/HearBridge-PS4`, `mstorsjo/vo-aacenc`, `ps4-payload-dev/sdk`, `OpenOrbis`, and `GoldHEN`).
