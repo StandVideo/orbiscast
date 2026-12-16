@@ -40,10 +40,39 @@ static struct {
   int wait_keyframe;
   int has_base_pts;
   uint32_t base_pts90k;
+  uint8_t sps[PS4_MAX_SPS_LEN];
+  size_t sps_len;
+  uint8_t pps[PS4_MAX_PPS_LEN];
+  size_t pps_len;
 } bridge = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
     .cond = PTHREAD_COND_INITIALIZER,
 };
+
+static size_t strip_start_code(const uint8_t *src, size_t len, uint8_t *dst, size_t cap) {
+  if (!src || len == 0) {
+    return 0;
+  }
+  size_t off = 0;
+  if (len >= 4 && src[0] == 0 && src[1] == 0 && src[2] == 0 && src[3] == 1) {
+    off = 4;
+  } else if (len >= 3 && src[0] == 0 && src[1] == 0 && src[2] == 1) {
+    off = 3;
+  }
+  size_t n = len - off;
+  if (n == 0 || n > cap) {
+    return 0;
+  }
+  memcpy(dst, src + off, n);
+  return n;
+}
+
+void ps4_rtmp_bridge_set_sps_pps(const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len) {
+  pthread_mutex_lock(&bridge.lock);
+  bridge.sps_len = strip_start_code(sps, sps_len, bridge.sps, sizeof(bridge.sps));
+  bridge.pps_len = strip_start_code(pps, pps_len, bridge.pps, sizeof(bridge.pps));
+  pthread_mutex_unlock(&bridge.lock);
+}
 
 static void *rtmp_worker_main(void *arg) {
   (void)arg;
@@ -66,6 +95,13 @@ static void *rtmp_worker_main(void *arg) {
   }
 
   pthread_mutex_lock(&bridge.lock);
+  if (bridge.sps_len >= 4 && bridge.pps_len > 0) {
+    memcpy(client.h264.sps, bridge.sps, bridge.sps_len);
+    client.h264.sps_len = bridge.sps_len;
+    memcpy(client.h264.pps, bridge.pps, bridge.pps_len);
+    client.h264.pps_len = bridge.pps_len;
+    client.h264.config_dirty = 1;
+  }
   bridge.connected = 1;
   bridge.last_error = 0;
   pthread_mutex_unlock(&bridge.lock);
