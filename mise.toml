@@ -13,8 +13,8 @@ bash scripts/check-format.sh
 [tasks.test]
 run = """
 mkdir -p build
-cc -std=c11 -Wall -Wextra -Werror -pedantic src/*.c src/rtmp/*.c tests/*.c -lpthread -o build/ps4-stream-tests
-./build/ps4-stream-tests
+cc -std=c11 -Wall -Wextra -Werror -pedantic src/*.c src/rtmp/*.c tests/*.c -lpthread -o build/orbiscast-tests
+./build/orbiscast-tests
 """
 
 [tasks.conventions]

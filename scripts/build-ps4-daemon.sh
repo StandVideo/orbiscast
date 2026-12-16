@@ -91,5 +91,5 @@ tar -C "$TMP_STAGE" -czf - payload tools | ssh -o BatchMode=yes "$DOCKER_HOST_SS
     -e PS4_PAYLOAD_SDK=/opt/ps4-payload-sdk/ps4-payload-sdk \
     ps4-stream-builder:latest bash -c "bash payload/build.sh ps4 stream"
 '
-scp -q "$DOCKER_HOST_SSH:/tmp/ps4-stream-build/payload/build/ps4/pbs-remote-stream.elf" "$OUT_DIR/ps4-stream-daemon.elf"
-ls -lh "$OUT_DIR/ps4-stream-daemon.elf"
+scp -q "$DOCKER_HOST_SSH:/tmp/ps4-stream-build/payload/build/ps4/pbs-remote-stream.elf" "$OUT_DIR/orbiscast-daemon.elf"
+ls -lh "$OUT_DIR/orbiscast-daemon.elf"

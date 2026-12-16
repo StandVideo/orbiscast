@@ -1,6 +1,6 @@
-# ps4-stream Agent Guide
+# OrbisCast Agent Guide
 
-`ps4-stream` is a public C11 payload project for jailbroken PlayStation 4 systems. It captures hardware-encoded H.264 video and audio on the console and broadcasts directly over RTMP or HTTP.
+`orbiscast` (`OrbisCast`) is a public C11 on-console broadcaster for jailbroken PlayStation 4 systems. It captures hardware-encoded H.264 video and audio on the console and broadcasts directly over RTMP or HTTP.
 
 ## Invariants
 

@@ -280,7 +280,7 @@ int ps4_rtmp_connect(ps4_rtmp_t *ctx,
   ps4_amf0_put_prop_key(&a, "type");
   ps4_amf0_put_string(&a, "nonprivate");
   ps4_amf0_put_prop_key(&a, "flashVer");
-  ps4_amf0_put_string(&a, "FMLE/3.0 (compatible; ps4-stream)");
+  ps4_amf0_put_string(&a, "FMLE/3.0 (compatible; OrbisCast)");
   ps4_amf0_put_prop_key(&a, "tcUrl");
   ps4_amf0_put_string(&a, tc_url);
   ps4_amf0_put_object_end(&a);
