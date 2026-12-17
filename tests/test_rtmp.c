@@ -2,6 +2,7 @@
 
 #include "../src/rtmp/amf0.h"
 #include "../src/rtmp/h264_flv.h"
+#include "../src/rtmp/rtmp_bridge.h"
 #include "../src/rtmp/rtmp_client.h"
 
 #include <arpa/inet.h>
@@ -188,9 +189,79 @@ static void test_rtmp_loopback(void) {
   assert(mock.total_received > 6200);
 }
 
+static void test_rtmp_bridge_standby_and_av(void) {
+  char status_buf[512];
+  ps4_rtmp_bridge_set_standby(1);
+  assert(ps4_rtmp_bridge_is_standby() == 1);
+  assert(ps4_rtmp_bridge_status_json(status_buf, sizeof(status_buf)) > 0);
+  assert(strstr(status_buf, "\"standby\":true") != NULL);
+
+  ps4_rtmp_bridge_set_standby(0);
+  assert(ps4_rtmp_bridge_is_standby() == 0);
+  assert(ps4_rtmp_bridge_status_json(status_buf, sizeof(status_buf)) > 0);
+  assert(strstr(status_buf, "\"standby\":false") != NULL);
+
+  int sfd = socket(AF_INET, SOCK_STREAM, 0);
+  assert(sfd >= 0);
+  int one = 1;
+  setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  assert(inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1);
+  addr.sin_port = 0;
+  assert(bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+  assert(listen(sfd, 1) == 0);
+  socklen_t alen = sizeof(addr);
+  assert(getsockname(sfd, (struct sockaddr *)&addr, &alen) == 0);
+  uint16_t port = ntohs(addr.sin_port);
+
+  mock_rtmp_t mock = {.listen_fd = sfd, .total_received = 0, .handshake_ok = 0};
+  pthread_t th;
+  assert(pthread_create(&th, NULL, mock_rtmp_server, &mock) == 0);
+
+  char url[128];
+  snprintf(url, sizeof(url), "rtmp://127.0.0.1:%u/app/bridge_key", (unsigned)port);
+  uint8_t sps[] = {0x67, 0x64, 0x00, 0x20, 0xac};
+  uint8_t pps[] = {0x68, 0xee, 0x3c, 0x80};
+  ps4_rtmp_bridge_set_sps_pps(sps, sizeof(sps), pps, sizeof(pps));
+  assert(ps4_rtmp_bridge_start(url, 1280, 720, 60, 48000, 2) == 0);
+
+  for (int i = 0; i < 40; i++) {
+    ps4_rtmp_bridge_status_json(status_buf, sizeof(status_buf));
+    if (strstr(status_buf, "\"connected\":true") != NULL) {
+      break;
+    }
+    usleep(25000);
+  }
+  assert(strstr(status_buf, "\"connected\":true") != NULL);
+
+  uint8_t idr[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21};
+  uint8_t aac[32];
+  memset(aac, 0x55, sizeof(aac));
+  ps4_rtmp_bridge_feed_video(idr, sizeof(idr), 90000, 1);
+  ps4_rtmp_bridge_feed_aac(aac, sizeof(aac), 0);
+
+  for (int i = 0; i < 40; i++) {
+    ps4_rtmp_bridge_status_json(status_buf, sizeof(status_buf));
+    if (strstr(status_buf, "\"frames_sent\":1") != NULL &&
+        strstr(status_buf, "\"audio_sent\":1") != NULL) {
+      break;
+    }
+    usleep(25000);
+  }
+  assert(strstr(status_buf, "\"frames_sent\":1") != NULL);
+  assert(strstr(status_buf, "\"audio_sent\":1") != NULL);
+
+  ps4_rtmp_bridge_stop();
+  pthread_join(th, NULL);
+  close(sfd);
+}
+
 int run_rtmp_tests(void) {
   test_url_parse();
   test_amf0_and_flv();
   test_rtmp_loopback();
+  test_rtmp_bridge_standby_and_av();
   return 0;
 }

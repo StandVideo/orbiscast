@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <orbis/CommonDialog.h>
+#include <orbis/MsgDialog.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
@@ -98,16 +99,16 @@ static int port_open_local(uint16_t port) {
   return ok;
 }
 
-static void launch_daemon_via_binloader(const char *elf_path) {
+static int launch_daemon_via_binloader(const char *elf_path) {
   if (port_open_local(7520)) {
-    return;
+    return 1;
   }
   int in = open(elf_path, O_RDONLY);
-  if (in < 0) return;
+  if (in < 0) return 0;
   int fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) {
     close(in);
-    return;
+    return 0;
   }
   struct sockaddr_in a;
   memset(&a, 0, sizeof(a));
@@ -129,9 +130,35 @@ static void launch_daemon_via_binloader(const char *elf_path) {
   close(fd);
   close(in);
   for (int i = 0; i < 20; i++) {
-    if (port_open_local(7520)) break;
+    if (port_open_local(7520)) return 1;
     usleep(250000);
   }
+  return 0;
+}
+
+static void show_notice(int32_t user_id, const char *text) {
+  sceSysmoduleLoadModule(ORBIS_SYSMODULE_MESSAGE_DIALOG);
+  if (sceMsgDialogInitialize() < 0) return;
+  OrbisMsgDialogUserMessageParam umsg;
+  memset(&umsg, 0, sizeof(umsg));
+  umsg.buttonType = ORBIS_MSG_DIALOG_BUTTON_TYPE_OK;
+  umsg.msg = text;
+
+  OrbisMsgDialogParam param;
+  memset(&param, 0, sizeof(param));
+  param.baseParam.size = (uint32_t)sizeof(param.baseParam);
+  param.baseParam.magic = (uint32_t)(ORBIS_COMMON_DIALOG_MAGIC_NUMBER + (uint64_t)(uintptr_t)&param.baseParam);
+  param.size = sizeof(param);
+  param.mode = ORBIS_MSG_DIALOG_MODE_USER_MSG;
+  param.userMsgParam = &umsg;
+  param.userId = user_id;
+
+  if (sceMsgDialogOpen(&param) >= 0) {
+    while (sceMsgDialogUpdateStatus() == ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
+      usleep(50000);
+    }
+  }
+  sceMsgDialogTerminate();
 }
 
 int main(void) {
@@ -146,10 +173,17 @@ int main(void) {
   copy_file("/app0/orbiscast_audio_tap.prx", "/data/GoldHEN/plugins/orbiscast_audio_tap.prx");
   register_goldhen_plugin();
   copy_file("/app0/orbiscast-daemon.elf", "/data/orbiscast/orbiscast-daemon.elf");
-  launch_daemon_via_binloader("/data/orbiscast/orbiscast-daemon.elf");
+  int daemon_up = launch_daemon_via_binloader("/data/orbiscast/orbiscast-daemon.elf");
 
   int32_t user_id = 0;
   sceUserServiceGetInitialUser(&user_id);
+
+  if (!daemon_up) {
+    show_notice(user_id,
+                "OrbisCast daemon is not running.\nEnable GoldHEN BinLoader Server (port 9090) in GoldHEN Settings, then open OrbisCast again.");
+    sceSystemServiceLoadExec("exit", NULL);
+    return 0;
+  }
 
   oc_web_dialog_param_t param;
   memset(&param, 0, sizeof(param));

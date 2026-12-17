@@ -34,6 +34,7 @@ static struct {
   int active;
   int stopping;
   int connected;
+  int standby;
   int width;
   int height;
   int fps;
@@ -56,6 +57,7 @@ static struct {
   int wait_keyframe;
   int has_base_pts;
   uint32_t base_pts90k;
+  uint64_t video_origin_ms;
   uint8_t sps[PS4_MAX_SPS_LEN];
   size_t sps_len;
   uint8_t pps[PS4_MAX_PPS_LEN];
@@ -357,6 +359,7 @@ int ps4_rtmp_bridge_start(const char *url, int width, int height, int fps, int a
   bridge.connected = 0;
   bridge.wait_keyframe = 1;
   bridge.has_base_pts = 0;
+  bridge.video_origin_ms = 0;
   bridge.active = 1;
   write_state_marker(1);
   int rc = pthread_create(&bridge.thread, NULL, rtmp_worker_main, NULL);
@@ -429,6 +432,7 @@ void ps4_rtmp_bridge_feed_video(const uint8_t *annexb, size_t len, uint32_t pts9
   }
   if (!bridge.has_base_pts) {
     bridge.base_pts90k = pts90k;
+    bridge.video_origin_ms = mono_ms();
     bridge.has_base_pts = 1;
   }
   uint32_t ts_ms = (uint32_t)((pts90k - bridge.base_pts90k) / 90u);
@@ -445,13 +449,35 @@ void ps4_rtmp_bridge_feed_aac(const uint8_t *aac_raw, size_t len, uint32_t ts_ms
     pthread_mutex_unlock(&bridge.lock);
     return;
   }
+  if (!bridge.has_base_pts) {
+    pthread_mutex_unlock(&bridge.lock);
+    return;
+  }
   if (bridge.count >= RTMP_RING_SLOTS) {
     bridge.frames_dropped++;
     pthread_mutex_unlock(&bridge.lock);
     return;
   }
-  enqueue_locked(aac_raw, len, ts_ms, 1, 0);
+  uint32_t synced_ts = ts_ms;
+  if (synced_ts == 0 && bridge.video_origin_ms > 0) {
+    uint64_t now = mono_ms();
+    synced_ts = now >= bridge.video_origin_ms ? (uint32_t)(now - bridge.video_origin_ms) : 0;
+  }
+  enqueue_locked(aac_raw, len, synced_ts, 1, 0);
   pthread_mutex_unlock(&bridge.lock);
+}
+
+void ps4_rtmp_bridge_set_standby(int standby) {
+  pthread_mutex_lock(&bridge.lock);
+  bridge.standby = standby ? 1 : 0;
+  pthread_mutex_unlock(&bridge.lock);
+}
+
+int ps4_rtmp_bridge_is_standby(void) {
+  pthread_mutex_lock(&bridge.lock);
+  int v = bridge.standby;
+  pthread_mutex_unlock(&bridge.lock);
+  return v;
 }
 
 int ps4_rtmp_bridge_is_active(void) {
@@ -468,13 +494,14 @@ size_t ps4_rtmp_bridge_status_json(char *out, size_t cap) {
   uint64_t kbps = uptime_s > 0 ? (bridge.bytes_sent * 8u) / (uptime_s * 1000u) : 0;
   int n = snprintf(out,
                    cap,
-                   "{\"active\":%s,\"connected\":%s,\"configured\":%s,"
+                   "{\"active\":%s,\"connected\":%s,\"configured\":%s,\"standby\":%s,"
                    "\"uptime_s\":%llu,\"kbps\":%llu,\"reconnects\":%u,"
                    "\"frames_sent\":%llu,\"audio_sent\":%llu,"
                    "\"frames_dropped\":%llu,\"bytes_sent\":%llu,\"last_error\":%d}",
                    bridge.active ? "true" : "false",
                    bridge.connected ? "true" : "false",
                    bridge.saved_url[0] != '\0' ? "true" : "false",
+                   bridge.standby ? "true" : "false",
                    (unsigned long long)uptime_s,
                    (unsigned long long)kbps,
                    (unsigned)bridge.reconnects,

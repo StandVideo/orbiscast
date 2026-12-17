@@ -201,14 +201,18 @@
     try{
       const r=await fetch('/rtmp/status'), s=await r.json();
       active=!!s.active;
-      badge.textContent=s.connected?'LIVE':(s.active?'CONNECTING':'IDLE');
-      badge.style.background=s.connected?'#dc2626':(s.active?'#d97706':'#1e293b');
+      const standby=!!s.standby;
+      badge.textContent=standby?'STANDBY (Remote Play)':(s.connected?'LIVE':(s.active?'CONNECTING':'IDLE'));
+      badge.style.background=standby?'#b45309':(s.connected?'#dc2626':(s.active?'#d97706':'#1e293b'));
       badge.style.color='#fff';
       uptime.textContent=fmtTime(s.uptime_s||0);
-      toggle.textContent=active?'Stop Broadcast':'Go Live';
-      toggle.style.background=active?'#dc2626':'#2563eb';
+      toggle.disabled=standby;
+      toggle.style.opacity=standby?'0.55':'1';
+      toggle.textContent=standby?'Remote Play Active':(active?'Stop Broadcast':'Go Live');
+      toggle.style.background=standby?'#475569':(active?'#dc2626':'#2563eb');
       stats.textContent='Video: '+s.frames_sent+' · Audio: '+(s.audio_sent||0)+' · '+(s.kbps||0)+' kbps · Dropped: '+s.frames_dropped+(s.reconnects?(' · Reconnects: '+s.reconnects):'')+' · '+(s.configured?'Key saved':'No key');
-      if(s.last_error) msg.textContent='RTMP status code: '+s.last_error;
+      if(standby) msg.textContent='Capture paused while Remote Play is connected. Disconnect Remote Play to resume automatically.';
+      else if(s.last_error) msg.textContent='RTMP status code: '+s.last_error;
     }catch(e){}
   }
   save.onclick=async()=>{

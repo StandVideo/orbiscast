@@ -10,7 +10,6 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <time.h>
 #include <unistd.h>
 
 #ifdef ORBISCAST_HAS_VO_AACENC
@@ -26,12 +25,6 @@ static struct {
   int running;
   pthread_t thread;
 } audio_srv = {.fd = -1};
-
-static uint64_t now_ms(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000u);
-}
 
 static void *audio_udp_loop(void *arg) {
   (void)arg;
@@ -68,7 +61,6 @@ static void *audio_udp_loop(void *arg) {
   uint8_t pkt[4096];
   uint8_t pcm_accum[AAC_FRAME_BYTES];
   size_t accum_len = 0;
-  uint64_t base_ms = 0;
 
   while (audio_srv.running) {
     ssize_t n = recv(audio_srv.fd, pkt, sizeof(pkt), 0);
@@ -77,11 +69,7 @@ static void *audio_udp_loop(void *arg) {
     }
     if (!ps4_rtmp_bridge_is_active()) {
       accum_len = 0;
-      base_ms = 0;
       continue;
-    }
-    if (base_ms == 0) {
-      base_ms = now_ms();
     }
     size_t off = 0;
     while (off < (size_t)n) {
@@ -102,8 +90,7 @@ static void *audio_udp_loop(void *arg) {
         memset(&out_info, 0, sizeof(out_info));
         api.SetInputData(handle, &in_buf);
         if (api.GetOutputData(handle, &out_buf, &out_info) == VO_ERR_NONE && out_buf.Length > 0) {
-          uint32_t ts = (uint32_t)(now_ms() - base_ms);
-          ps4_rtmp_bridge_feed_aac(aac_out, (size_t)out_buf.Length, ts);
+          ps4_rtmp_bridge_feed_aac(aac_out, (size_t)out_buf.Length, 0);
         }
 #endif
       }

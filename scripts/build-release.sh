@@ -32,10 +32,11 @@ python3 - "$TMP_STAGE/payload/src/common/http/server.c" \
           "$TMP_STAGE/payload/build.sh" \
           "$TMP_STAGE/payload/src/platform/ps4/system/kernel_write.c" \
           "$TMP_STAGE/payload/web/h264.html" \
-          "$ROOT/web/orbiscast_panel.html" << 'PY'
+          "$ROOT/web/orbiscast_panel.html" \
+          "$TMP_STAGE/payload/src/platform/ps4/main.c" << 'PY'
 import sys
 
-srv_path, bld_path, kw_path, html_path, panel_path = sys.argv[1:6]
+srv_path, bld_path, kw_path, html_path, panel_path, main_path = sys.argv[1:7]
 
 # 1. Inject OrbisCast RTMP panel into embedded Web UI
 html = open(html_path, "r", encoding="utf-8").read()
@@ -127,6 +128,9 @@ rtmp_routes = route_anchor + """
     if (rc == 0) reply(fd, "application/json", "{\\"ok\\":true}", 11);
     else reply(fd, "application/json", "{\\"ok\\":false}", 12);
   } else if (!strcmp(method, "POST") && (!strcmp(path, "/rtmp/start") || !strncmp(path, "/rtmp/start?url=", 16))) {
+    if (ps4_rtmp_bridge_is_standby()) {
+      reply(fd, "application/json", "{\\"ok\\":false}", 12);
+    } else {
     int w = 1280, h = 720, f = 60;
     unsigned char sps[128], pps[128];
     size_t sps_len = 0, pps_len = 0;
@@ -145,6 +149,7 @@ rtmp_routes = route_anchor + """
     int rc = ps4_rtmp_bridge_start(decoded[0] ? decoded : NULL, w, h, f, ORBISCAST_AUDIO_RATE, ORBISCAST_AUDIO_CHANNELS);
     if (rc == 0) reply(fd, "application/json", "{\\"ok\\":true}", 11);
     else reply(fd, "application/json", "{\\"ok\\":false}", 12);
+    }
   } else if (!strcmp(method, "POST") && !strcmp(path, "/rtmp/stop")) {
     ps4_rtmp_bridge_stop();
     reply(fd, "application/json", "{\\"ok\\":true}", 11);
@@ -171,6 +176,81 @@ bld = bld.replace(
     1,
 )
 open(bld_path, "w", encoding="utf-8").write(bld)
+
+# 5. Remote Play auto-standby & auto-resume in PS4 main.c
+m = open(main_path, "r", encoding="utf-8").read()
+m_inc = '#include "common/http/server.h"'
+assert m_inc in m
+m = m.replace(m_inc, m_inc + '\n#include "ps4_stream/rtmp_bridge.h"', 1)
+
+m_var = "  unsigned retries = 0;"
+assert m_var in m
+m = m.replace(m_var, "  unsigned retries = 0;\n  int rp_standby = 0;", 1)
+
+m_open = """  if (rc < 0 || !handle) {
+    /* libSceAvcap may reserve its capture-ID bitmap before the IPC open"""
+assert m_open in m
+m_open_fix = """  if ((uint32_t)rc == 0x80a70008u && !handle && server_ready && pbs_h264_server_running()) {
+    if (!rp_standby) {
+      fprintf(log, "Avcap busy (0x80a70008); entering Remote Play standby\\n");
+      ps4_rtmp_bridge_set_standby(1);
+      rp_standby = 1;
+    }
+    for (int w = 0; w < 10 && pbs_h264_server_running(); w++) usleep(200000);
+    if (pbs_h264_server_running()) goto capture_open;
+    ps4_rtmp_bridge_set_standby(0);
+    goto cleanup;
+  }
+""" + m_open
+m = m.replace(m_open, m_open_fix, 1)
+
+m_ready = "  server_ready = 1;"
+assert m_ready in m
+m = m.replace(
+    m_ready,
+    """  server_ready = 1;
+  if (rp_standby) {
+    fprintf(log, "Remote Play ended; Avcap capture resumed\\n");
+    rp_standby = 0;
+    retries = 0;
+    ps4_rtmp_bridge_set_standby(0);
+  }""",
+    1,
+)
+
+m_read = """    if (rc < 0) {
+      fprintf(log, "Remote ReadVideo failed rc=%08x; ending capture before further target calls\\n","""
+assert m_read in m
+m_read_fix = """    if ((uint32_t)rc == 0x80a70008u) {
+      fprintf(log, "Avcap preempted by Remote Play (0x80a70008); entering standby\\n");
+      ps4_rtmp_bridge_stop();
+      ps4_rtmp_bridge_set_standby(1);
+      rp_standby = 1;
+      needs_restart = 1;
+      break;
+    }
+""" + m_read
+m = m.replace(m_read, m_read_fix, 1)
+
+m_retry = """  if ((server_ready && !pbs_h264_server_running()) || retries >= 3 ||
+      (deadline && milliseconds() >= deadline)) {"""
+assert m_retry in m
+m_retry_fix = """  if (rp_standby) {
+    if (!pbs_h264_server_running() || (deadline && milliseconds() >= deadline)) {
+      ps4_rtmp_bridge_set_standby(0);
+      goto cleanup;
+    }
+    pbs_h264_discontinuity();
+    for (int w = 0; w < 10 && pbs_h264_server_running(); w++) usleep(200000);
+    if (!pbs_h264_server_running()) {
+      ps4_rtmp_bridge_set_standby(0);
+      goto cleanup;
+    }
+    goto capture_open;
+  }
+""" + m_retry
+m = m.replace(m_retry, m_retry_fix, 1)
+open(main_path, "w", encoding="utf-8").write(m)
 PY
 
 tar -C "$TMP_STAGE" -czf - payload tools plugin launcher assets | ssh -o BatchMode=yes "$DOCKER_HOST_SSH" "
@@ -200,7 +280,7 @@ tar -C "$TMP_STAGE" -czf - payload tools plugin launcher assets | ssh -o BatchMo
       ld.lld -m elf_x86_64 -pie -e _init --script \$TC/link.x --eh-frame-hdr \
         -L\$TC/lib -L\$GH \
         /work/out/audio_tap.o \$GH/build/crtprx.o \$GH/libGoldHEN_Hook.a \
-        -lSceLibcInternal -lkernel -lSceSysmodule -lSceNet \
+        -lSceLibcInternal -lkernel -lSceSysmodule \
         -o /work/out/audio_tap.elf
       \$TC/bin/linux/create-fself -in /work/out/audio_tap.elf --out /work/out/audio_tap.oelf --lib /work/out/orbiscast_audio_tap.prx --paid 0x3800000000000011
 
@@ -210,7 +290,7 @@ tar -C "$TMP_STAGE" -czf - payload tools plugin launcher assets | ssh -o BatchMo
         -c /work/launcher/main.c -o /work/out/launcher.o
       ld.lld -m elf_x86_64 -pie --script \$TC/link.x --eh-frame-hdr \
         -L\$TC/lib /work/out/launcher.o \$TC/lib/crt1.o \
-        -lc -lkernel -lSceNet -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog \
+        -lc -lkernel -lSceNet -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog -lSceMsgDialog \
         -o /work/out/launcher.elf
       \$TC/bin/linux/create-fself -in /work/out/launcher.elf --out /work/out/launcher.oelf --eboot /work/stage/eboot.bin --paid 0x3800000000000011
 
