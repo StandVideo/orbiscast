@@ -5,9 +5,18 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 PBS_SRC=${PBS_PAYLOAD_DIR:-"$ROOT/../fork/PBS-Payload"}
 DOCKER_HOST_SSH=${PS4_DOCKER_HOST:-docker}
 OUT_DIR="$ROOT/build/ps4"
-VERSION=${ORBISCAST_VERSION:-0.1.0}
-APP_VER=${ORBISCAST_APP_VER:-01.00}
+VERSION=${ORBISCAST_VERSION:?Set ORBISCAST_VERSION to the release version, for example 0.6.0}
+APP_VER=${ORBISCAST_APP_VER:-$(tr -d '[:space:]' < "$ROOT/PS4_APP_VERSION")}
 CONTENT_ID="IV0000-ORBC00001_00-ORBISCAST0000000"
+
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "ORBISCAST_VERSION must be numeric X.Y.Z; got '$VERSION'" >&2
+  exit 1
+fi
+if [[ ! "$APP_VER" =~ ^[0-9]{2}\.[0-9]{2}$ ]]; then
+  echo "PS4_APP_VERSION must be numeric XX.YY; got '$APP_VER'" >&2
+  exit 1
+fi
 
 : "${ORBISCAST_GOOGLE_CLIENT_ID:?Set ORBISCAST_GOOGLE_CLIENT_ID and ORBISCAST_GOOGLE_CLIENT_SECRET to a Google TV and Limited Input OAuth client (see README)}"
 : "${ORBISCAST_GOOGLE_CLIENT_SECRET:?Set ORBISCAST_GOOGLE_CLIENT_SECRET (see README)}"
@@ -436,7 +445,7 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets | ssh -o
       \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo SYSTEM_VER --type Integer --maxsize 4 --value 0
       \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value OrbisCast
       \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo TITLE_ID --type Utf8 --maxsize 12 --value ORBC00001
-      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo VERSION --type Utf8 --maxsize 8 --value 01.00
+      \$PKGT sfo_setentry /work/stage/sce_sys/param.sfo VERSION --type Utf8 --maxsize 8 --value $APP_VER
 
       cp /work/assets/icon0.png /work/stage/sce_sys/icon0.png
       cp /work/assets/pic1.png /work/stage/sce_sys/pic1.png
@@ -466,5 +475,6 @@ scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/orbiscast-daemon.elf" "$OUT_DIR/
 scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/orbiscast_audio_tap.prx" "$OUT_DIR/"
 scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/OrbisCast-v$VERSION.pkg" "$OUT_DIR/"
 scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/orbiscast-ps5.elf" "$OUT_DIR/"
-(cd "$OUT_DIR" && shasum -a 256 orbiscast-daemon.elf orbiscast_audio_tap.prx "OrbisCast-v$VERSION.pkg" orbiscast-ps5.elf > SHA256SUMS.txt)
+cp "$OUT_DIR/OrbisCast-v$VERSION.pkg" "$OUT_DIR/orbiscast-ps4.pkg"
+(cd "$OUT_DIR" && shasum -a 256 orbiscast-daemon.elf orbiscast_audio_tap.prx "OrbisCast-v$VERSION.pkg" orbiscast-ps4.pkg orbiscast-ps5.elf > SHA256SUMS.txt)
 cat "$OUT_DIR/SHA256SUMS.txt"
