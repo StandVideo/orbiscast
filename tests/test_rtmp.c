@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "../src/audio/aac_udp.h"
 #include "../src/rtmp/amf0.h"
 #include "../src/rtmp/h264_flv.h"
 #include "../src/rtmp/rtmp_bridge.h"
@@ -241,6 +242,12 @@ static void test_rtmp_bridge_standby_and_av(void) {
   memset(aac, 0x55, sizeof(aac));
   ps4_rtmp_bridge_feed_video(idr, sizeof(idr), 90000, 1);
   ps4_rtmp_bridge_feed_aac(aac, sizeof(aac), 0);
+
+  float ps5_pcm[2048];
+  for (size_t i = 0; i < 2048; i++) {
+    ps5_pcm[i] = (i & 1u) ? -0.5f : 0.5f;
+  }
+  orbiscast_audio_feed_f32le(ps5_pcm, sizeof(ps5_pcm));
 
   for (int i = 0; i < 40; i++) {
     ps4_rtmp_bridge_status_json(status_buf, sizeof(status_buf));

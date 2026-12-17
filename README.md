@@ -4,9 +4,9 @@
 
 # OrbisCast
 
-**On-console hardware H.264 + AAC live broadcaster for jailbroken PlayStation 4 (FW 9.00+).**
+**On-console hardware H.264 + AAC live broadcaster for jailbroken PlayStation 4 (FW 9.00+) and PlayStation 5 (Experimental).**
 
-Stream directly from your PS4 to **Twitch**, **YouTube**, or any **RTMP** ingest server — no capture card, no PC re-encoding, and no PSN required.
+Stream directly from your PS4 or PS5 to **Twitch**, **YouTube**, or any **RTMP** ingest server — no capture card, no PC re-encoding, and no PSN required.
 
 [![C11](https://img.shields.io/badge/C-11-00599C?style=flat-square&logo=c&logoColor=white)](https://en.cppreference.com/w/c/11)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
@@ -33,10 +33,11 @@ Stream directly from your PS4 to **Twitch**, **YouTube**, or any **RTMP** ingest
 
 ## Firmware Support
 
-| PS4 Firmware | Status | Verified Notes |
+| Console / Firmware | Status | Verified Notes |
 | --- | --- | --- |
-| **9.00** (`0x09008031`) | **Hardware Verified** | 1280×720 @ 59.9 fps sustained (36+ min / 129,566 frames), live RTMP push verified with `ffmpeg`/`ffprobe` |
-| **6.72 / 11.00 / 14.00 / 14.02** | Supported (via upstream `PBS-Payload` backend) | Runtime kernel layout discovery + exported `libSceAvcap` read path |
+| **PS4 FW 9.00** (`0x09008031`) | **Hardware Verified** | 1280×720 @ 59.9 fps sustained (8h 50m / 1.9M frames), live RTMP push verified with `ffmpeg`/`ffprobe` & Twitch ingest, Remote Play auto-standby |
+| **PS4 FW 6.72 / 11.00 / 14.00 / 14.02** | Supported (upstream `PBS-Payload` backend) | Runtime kernel layout discovery + exported `libSceAvcap` read path |
+| **PS5** (`orbiscast-ps5.elf`) | **Experimental (Not hardware-tested)** | Built with `ps5-payload-sdk` (`prospero-clang`) + `Avcap2` native video & `pcm_f32le` audio -> on-console `vo-aacenc` AAC-LC + RTMP + Web Studio; ELF headers, symbols, and unit tests verified, awaiting community PS5 hardware reports |
 
 ---
 
@@ -52,9 +53,20 @@ Stream directly from your PS4 to **Twitch**, **YouTube**, or any **RTMP** ingest
    - Starts `orbiscast-daemon.elf` in the background on port `7520`.
    - Opens the OrbisCast control panel (`http://127.0.0.1:7520/`).
 
-### Option 2: Direct Payload (BinLoader `9090`)
+### Option 2: PS4 Direct Payload (BinLoader `9090`)
 
 Push `orbiscast-daemon.elf` directly to `<PS4_IP>:9090` with `socat`/`nc`, then open `http://<PS4_IP>:7520/` from any browser on your LAN.
+
+### Option 3: PS5 Direct Payload (Experimental — ELF Loader `9021`)
+
+> **Experimental**: `orbiscast-ps5.elf` is cross-compiled with `ps5-payload-sdk` (`prospero-clang`) and verified via ELF/symbol checks and host unit tests, but has **not yet been tested on physical PS5 hardware**. Feedback and logs are welcome in Issues.
+
+1. Download `orbiscast-ps5.elf` from [GitHub Releases](https://github.com/thedavidweng/orbiscast/releases).
+2. Send it to your PS5 ELF loader on port `9021`:
+   ```sh
+   socat -t 99999999 - TCP:<PS5_IP>:9021 < orbiscast-ps5.elf
+   ```
+3. Open `http://<PS5_IP>:7520/` on your phone, PC, or PS5 browser to sign in to Twitch or save your RTMP key and click **Go Live**. PS5 captures both video and `pcm_f32le` system/game audio natively via `Avcap2` (no separate audio plugin required).
 
 ---
 
@@ -120,4 +132,4 @@ Outputs `build/ps4/orbiscast-daemon.elf`, `build/ps4/orbiscast_audio_tap.prx`, `
 
 ## License & Acknowledgments
 
-Licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)). See [NOTICE](NOTICE) for third-party licenses and upstream acknowledgments (`seregonwar/PBS-Payload`, `X-F1REBALL-X/HearBridge-PS4`, `mstorsjo/vo-aacenc`, `ps4-payload-dev/sdk`, `OpenOrbis`, and `GoldHEN`).
+Licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)). See [NOTICE](NOTICE) for third-party licenses and upstream acknowledgments (`seregonwar/PBS-Payload`, `X-F1REBALL-X/HearBridge-PS4`, `X-F1REBALL-X/HearBridge-PS5`, `mstorsjo/vo-aacenc`, `ps4-payload-dev/sdk`, `ps5-payload-dev/sdk`, `OpenOrbis`, and `GoldHEN`).

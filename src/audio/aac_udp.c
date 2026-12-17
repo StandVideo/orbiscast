@@ -13,8 +13,8 @@
 #include <unistd.h>
 
 #ifdef ORBISCAST_HAS_VO_AACENC
-#include <voAAC.h>
 #include <cmnMemory.h>
+#include <voAAC.h>
 #endif
 
 #define AAC_FRAME_SAMPLES 1024
@@ -24,20 +24,31 @@ static struct {
   int fd;
   int running;
   pthread_t thread;
-} audio_srv = {.fd = -1};
-
-static void *audio_udp_loop(void *arg) {
-  (void)arg;
+  pthread_mutex_t enc_lock;
+  uint8_t pcm_accum[AAC_FRAME_BYTES];
+  size_t accum_len;
 #ifdef ORBISCAST_HAS_VO_AACENC
   VO_AUDIO_CODECAPI api;
-  VO_HANDLE handle = NULL;
+  VO_HANDLE handle;
+  int enc_ready;
+#endif
+} audio_srv = {
+    .fd = -1,
+    .enc_lock = PTHREAD_MUTEX_INITIALIZER,
+};
+
+static void enc_ensure_locked(void) {
+#ifdef ORBISCAST_HAS_VO_AACENC
+  if (audio_srv.enc_ready) {
+    return;
+  }
   VO_MEM_OPERATOR memop;
   VO_CODEC_INIT_USERDATA user_data;
-  memset(&api, 0, sizeof(api));
+  memset(&audio_srv.api, 0, sizeof(audio_srv.api));
   memset(&memop, 0, sizeof(memop));
   memset(&user_data, 0, sizeof(user_data));
 
-  voGetAACEncAPI(&api);
+  voGetAACEncAPI(&audio_srv.api);
   memop.Alloc = cmnMemAlloc;
   memop.Copy = cmnMemCopy;
   memop.Free = cmnMemFree;
@@ -46,8 +57,8 @@ static void *audio_udp_loop(void *arg) {
   user_data.memflag = VO_IMF_USERMEMOPERATOR;
   user_data.memData = &memop;
 
-  if (api.Init(&handle, VO_AUDIO_CodingAAC, &user_data) != VO_ERR_NONE) {
-    return NULL;
+  if (audio_srv.api.Init(&audio_srv.handle, VO_AUDIO_CodingAAC, &user_data) != VO_ERR_NONE) {
+    return;
   }
   AACENC_PARAM params;
   memset(&params, 0, sizeof(params));
@@ -55,51 +66,86 @@ static void *audio_udp_loop(void *arg) {
   params.bitRate = 128000;
   params.nChannels = ORBISCAST_AUDIO_CHANNELS;
   params.adtsUsed = 0;
-  api.SetParam(handle, VO_PID_AAC_ENCPARAM, &params);
+  audio_srv.api.SetParam(audio_srv.handle, VO_PID_AAC_ENCPARAM, &params);
+  audio_srv.enc_ready = 1;
 #endif
+}
 
+static void feed_s16le_bytes(const uint8_t *pcm, size_t len) {
+  if (!pcm || len == 0) {
+    return;
+  }
+  pthread_mutex_lock(&audio_srv.enc_lock);
+  if (!ps4_rtmp_bridge_is_active()) {
+    audio_srv.accum_len = 0;
+    pthread_mutex_unlock(&audio_srv.enc_lock);
+    return;
+  }
+  enc_ensure_locked();
+  size_t off = 0;
+  while (off < len) {
+    size_t take = AAC_FRAME_BYTES - audio_srv.accum_len;
+    if (take > len - off) {
+      take = len - off;
+    }
+    memcpy(audio_srv.pcm_accum + audio_srv.accum_len, pcm + off, take);
+    audio_srv.accum_len += take;
+    off += take;
+    if (audio_srv.accum_len == AAC_FRAME_BYTES) {
+      audio_srv.accum_len = 0;
+#ifdef ORBISCAST_HAS_VO_AACENC
+      if (audio_srv.enc_ready) {
+        uint8_t aac_out[2048];
+        VO_CODECBUFFER in_buf = {.Buffer = audio_srv.pcm_accum, .Length = AAC_FRAME_BYTES, .Time = 0};
+        VO_CODECBUFFER out_buf = {.Buffer = aac_out, .Length = sizeof(aac_out), .Time = 0};
+        VO_AUDIO_OUTPUTINFO out_info;
+        memset(&out_info, 0, sizeof(out_info));
+        audio_srv.api.SetInputData(audio_srv.handle, &in_buf);
+        if (audio_srv.api.GetOutputData(audio_srv.handle, &out_buf, &out_info) == VO_ERR_NONE &&
+            out_buf.Length > 0) {
+          ps4_rtmp_bridge_feed_aac(aac_out, (size_t)out_buf.Length, 0);
+        }
+      }
+#endif
+    }
+  }
+  pthread_mutex_unlock(&audio_srv.enc_lock);
+}
+
+void orbiscast_audio_feed_f32le(const void *pcm_f32, size_t len) {
+  if (!pcm_f32 || len < 4 || !ps4_rtmp_bridge_is_active()) {
+    return;
+  }
+  const float *src = (const float *)pcm_f32;
+  size_t total = len / sizeof(float);
+  int16_t conv[1024];
+  size_t pos = 0;
+  while (pos < total) {
+    size_t n = total - pos;
+    if (n > 1024) {
+      n = 1024;
+    }
+    for (size_t i = 0; i < n; i++) {
+      float v = src[pos + i];
+      if (v > 1.0f) v = 1.0f;
+      if (v < -1.0f) v = -1.0f;
+      conv[i] = (int16_t)(v * 32767.0f);
+    }
+    feed_s16le_bytes((const uint8_t *)conv, n * sizeof(int16_t));
+    pos += n;
+  }
+}
+
+static void *audio_udp_loop(void *arg) {
+  (void)arg;
   uint8_t pkt[4096];
-  uint8_t pcm_accum[AAC_FRAME_BYTES];
-  size_t accum_len = 0;
-
   while (audio_srv.running) {
     ssize_t n = recv(audio_srv.fd, pkt, sizeof(pkt), 0);
     if (n <= 0) {
       continue;
     }
-    if (!ps4_rtmp_bridge_is_active()) {
-      accum_len = 0;
-      continue;
-    }
-    size_t off = 0;
-    while (off < (size_t)n) {
-      size_t take = AAC_FRAME_BYTES - accum_len;
-      if (take > (size_t)n - off) {
-        take = (size_t)n - off;
-      }
-      memcpy(pcm_accum + accum_len, pkt + off, take);
-      accum_len += take;
-      off += take;
-      if (accum_len == AAC_FRAME_BYTES) {
-        accum_len = 0;
-#ifdef ORBISCAST_HAS_VO_AACENC
-        uint8_t aac_out[2048];
-        VO_CODECBUFFER in_buf = {.Buffer = pcm_accum, .Length = AAC_FRAME_BYTES, .Time = 0};
-        VO_CODECBUFFER out_buf = {.Buffer = aac_out, .Length = sizeof(aac_out), .Time = 0};
-        VO_AUDIO_OUTPUTINFO out_info;
-        memset(&out_info, 0, sizeof(out_info));
-        api.SetInputData(handle, &in_buf);
-        if (api.GetOutputData(handle, &out_buf, &out_info) == VO_ERR_NONE && out_buf.Length > 0) {
-          ps4_rtmp_bridge_feed_aac(aac_out, (size_t)out_buf.Length, 0);
-        }
-#endif
-      }
-    }
+    feed_s16le_bytes(pkt, (size_t)n);
   }
-
-#ifdef ORBISCAST_HAS_VO_AACENC
-  api.Uninit(handle);
-#endif
   return NULL;
 }
 
@@ -137,13 +183,22 @@ int orbiscast_audio_udp_start(uint16_t port) {
 }
 
 void orbiscast_audio_udp_stop(void) {
-  if (!audio_srv.running) {
-    return;
+  if (audio_srv.running) {
+    audio_srv.running = 0;
+    pthread_join(audio_srv.thread, NULL);
+    if (audio_srv.fd >= 0) {
+      close(audio_srv.fd);
+      audio_srv.fd = -1;
+    }
   }
-  audio_srv.running = 0;
-  pthread_join(audio_srv.thread, NULL);
-  if (audio_srv.fd >= 0) {
-    close(audio_srv.fd);
-    audio_srv.fd = -1;
+  pthread_mutex_lock(&audio_srv.enc_lock);
+  audio_srv.accum_len = 0;
+#ifdef ORBISCAST_HAS_VO_AACENC
+  if (audio_srv.enc_ready) {
+    audio_srv.api.Uninit(audio_srv.handle);
+    audio_srv.handle = NULL;
+    audio_srv.enc_ready = 0;
   }
+#endif
+  pthread_mutex_unlock(&audio_srv.enc_lock);
 }

@@ -20,6 +20,7 @@ trap 'rm -rf "$TMP_STAGE"' EXIT
 
 cp -R "$PBS_SRC/payload" "$TMP_STAGE/payload"
 cp -R "$PBS_SRC/tools" "$TMP_STAGE/tools"
+printf '%s\n' "$VERSION" > "$TMP_STAGE/VERSION"
 mkdir -p "$TMP_STAGE/payload/src/ps4_stream" "$TMP_STAGE/plugin" "$TMP_STAGE/launcher" "$TMP_STAGE/assets"
 cp "$ROOT"/src/rtmp/*.h "$ROOT"/src/rtmp/*.c "$TMP_STAGE/payload/src/ps4_stream/"
 cp "$ROOT"/src/audio/*.h "$ROOT"/src/audio/*.c "$TMP_STAGE/payload/src/ps4_stream/"
@@ -114,6 +115,14 @@ feed_snippet = """    } else { live.rec_frames++; live.rec_bytes += length; }
   pthread_mutex_unlock(&live.lock);"""
 srv = srv.replace(pub_anchor, feed_snippet, 1)
 
+audio_pub_anchor = "int pbs_audio_publish(const void *data, size_t length, uint32_t pts) {\n  if (!length || length > AUDIO_MAX) return -1;"
+assert audio_pub_anchor in srv
+srv = srv.replace(
+    audio_pub_anchor,
+    audio_pub_anchor + "\n  orbiscast_audio_feed_f32le(data, length);",
+    1,
+)
+
 route_anchor = '  else if (!strcmp(method, "GET") && !strcmp(path, "/status.json")) status(fd);'
 assert route_anchor in srv
 rtmp_routes = route_anchor + """
@@ -161,14 +170,13 @@ assert stop_anchor in srv
 srv = srv.replace(stop_anchor, stop_anchor + "\n  ps4_rtmp_bridge_stop();\n  orbiscast_audio_udp_stop();", 1)
 open(srv_path, "w", encoding="utf-8").write(srv)
 
-# 4. Add OrbisCast sources + vo-aacenc flags to payload/build.sh
+# 4. Add OrbisCast sources + vo-aacenc flags to payload/build.sh (both PS4 & PS5)
 bld = open(bld_path, "r", encoding="utf-8").read()
 src_anchor = '"$root/src/common/http/server.c"'
 assert src_anchor in bld
 bld = bld.replace(
     src_anchor,
-    src_anchor + ' "$root/src/ps4_stream/amf0.c" "$root/src/ps4_stream/h264_flv.c" "$root/src/ps4_stream/rtmp_client.c" "$root/src/ps4_stream/rtmp_bridge.c" "$root/src/ps4_stream/aac_udp.c" /opt/vo-aacenc/lib/libvo-aacenc.a',
-    1,
+    src_anchor + ' "$root/src/ps4_stream/amf0.c" "$root/src/ps4_stream/h264_flv.c" "$root/src/ps4_stream/rtmp_client.c" "$root/src/ps4_stream/rtmp_bridge.c" "$root/src/ps4_stream/aac_udp.c" "${VO_AACENC_LIB:-/opt/vo-aacenc/lib/libvo-aacenc.a}"',
 )
 bld = bld.replace(
     'includes=(-I"$root/src" -I"$root/build/generated")',
@@ -268,12 +276,13 @@ m = m.replace(m_retry, m_retry_fix, 1)
 open(main_path, "w", encoding="utf-8").write(m)
 PY
 
-tar -C "$TMP_STAGE" -czf - payload tools plugin launcher assets | ssh -o BatchMode=yes "$DOCKER_HOST_SSH" "
+tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets | ssh -o BatchMode=yes "$DOCKER_HOST_SSH" "
   set -euo pipefail
   docker run --rm -v /tmp/orbiscast-rel:/work ps4-stream-builder:latest bash -c 'rm -rf /work/* && chmod 777 /work' 2>/dev/null || mkdir -p /tmp/orbiscast-rel
   tar -xzf - -C /tmp/orbiscast-rel
   docker run --rm -v /tmp/orbiscast-rel:/work \
     -e PS4_PAYLOAD_SDK=/opt/ps4-payload-sdk/ps4-payload-sdk \
+    -e PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk/ps5-payload-sdk \
     -e OO_PS4_TOOLCHAIN=/opt/OpenOrbis-PS4-Toolchain/OpenOrbis/PS4Toolchain \
     -e GOLDHEN_SDK=/opt/GoldHEN_Plugins_SDK \
     -e DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
@@ -281,11 +290,11 @@ tar -C "$TMP_STAGE" -czf - payload tools plugin launcher assets | ssh -o BatchMo
       set -euo pipefail
       mkdir -p /work/out /work/stage/sce_sys/about /work/stage/sce_module
 
-      echo \"=== [1/3] Building orbiscast-daemon.elf ===\"
-      bash payload/build.sh ps4 stream
+      echo \"=== [1/4] Building orbiscast-daemon.elf (PS4) ===\"
+      VO_AACENC_LIB=/opt/vo-aacenc/lib/libvo-aacenc.a bash payload/build.sh ps4 stream
       cp payload/build/ps4/pbs-remote-stream.elf /work/out/orbiscast-daemon.elf
 
-      echo \"=== [2/3] Building orbiscast_audio_tap.prx ===\"
+      echo \"=== [2/4] Building orbiscast_audio_tap.prx (PS4) ===\"
       TC=\$OO_PS4_TOOLCHAIN
       GH=\$GOLDHEN_SDK
       clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
@@ -299,7 +308,7 @@ tar -C "$TMP_STAGE" -czf - payload tools plugin launcher assets | ssh -o BatchMo
         -o /work/out/audio_tap.elf
       \$TC/bin/linux/create-fself -in /work/out/audio_tap.elf --out /work/out/audio_tap.oelf --lib /work/out/orbiscast_audio_tap.prx --paid 0x3800000000000011
 
-      echo \"=== [3/3] Building OrbisCast .pkg ===\"
+      echo \"=== [3/4] Building OrbisCast .pkg (PS4) ===\"
       clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
         -isysroot \$TC -isystem \$TC/include \
         -c /work/launcher/main.c -o /work/out/launcher.o
@@ -335,12 +344,20 @@ tar -C "$TMP_STAGE" -czf - payload tools plugin launcher assets | ssh -o BatchMo
       (cd /work/stage && \$PKGT pkg_build /work/stage/pkg.gp4 /work/out)
       mv /work/out/$CONTENT_ID.pkg /work/out/OrbisCast-v$VERSION.pkg
       \$PKGT pkg_validate /work/out/OrbisCast-v$VERSION.pkg
-      ls -lh /work/out/orbiscast-daemon.elf /work/out/orbiscast_audio_tap.prx /work/out/OrbisCast-v$VERSION.pkg
+
+      echo \"=== [4/4] Building orbiscast-ps5.elf (PS5 Experimental) ===\"
+      VO_AACENC_LIB=/opt/vo-aacenc/lib/libvo-aacenc-ps5.a bash payload/build.sh ps5 stream
+      cp payload/build/ps5/pbs.elf /work/out/orbiscast-ps5.elf
+      readelf -h /work/out/orbiscast-ps5.elf | grep -E \"Class:|Data:|OS/ABI:|Type:|Machine:|Entry point\"
+      \$PS5_PAYLOAD_SDK/bin/llvm-nm /work/out/orbiscast-ps5.elf | grep -E \"ps4_rtmp_bridge_start|orbiscast_audio_feed_f32le|voGetAACEncAPI\" | head -n 10
+
+      ls -lh /work/out/orbiscast-daemon.elf /work/out/orbiscast_audio_tap.prx /work/out/OrbisCast-v$VERSION.pkg /work/out/orbiscast-ps5.elf
     '
 "
 
 scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/orbiscast-daemon.elf" "$OUT_DIR/"
 scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/orbiscast_audio_tap.prx" "$OUT_DIR/"
 scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/OrbisCast-v$VERSION.pkg" "$OUT_DIR/"
-(cd "$OUT_DIR" && shasum -a 256 orbiscast-daemon.elf orbiscast_audio_tap.prx "OrbisCast-v$VERSION.pkg" > SHA256SUMS.txt)
+scp -q "$DOCKER_HOST_SSH:/tmp/orbiscast-rel/out/orbiscast-ps5.elf" "$OUT_DIR/"
+(cd "$OUT_DIR" && shasum -a 256 orbiscast-daemon.elf orbiscast_audio_tap.prx "OrbisCast-v$VERSION.pkg" orbiscast-ps5.elf > SHA256SUMS.txt)
 cat "$OUT_DIR/SHA256SUMS.txt"
