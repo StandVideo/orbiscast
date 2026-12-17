@@ -172,7 +172,7 @@ bld = bld.replace(
 )
 bld = bld.replace(
     'includes=(-I"$root/src" -I"$root/build/generated")',
-    'includes=(-I"$root/src" -I"$root/build/generated" -I/opt/vo-aacenc/include -DORBISCAST_HAS_VO_AACENC=1)',
+    'includes=(-I"$root/src" -I"$root/build/generated" -I/opt/vo-aacenc/include -DORBISCAST_HAS_VO_AACENC=1 -DORBISCAST_PS4_NOTIFY=1)',
     1,
 )
 open(bld_path, "w", encoding="utf-8").write(bld)
@@ -208,7 +208,10 @@ m_ready = "  server_ready = 1;"
 assert m_ready in m
 m = m.replace(
     m_ready,
-    """  server_ready = 1;
+    """  if (!server_ready) {
+    ps4_rtmp_bridge_notify("OrbisCast Ready (720p60)\\nIn-game: L1+R1+Touchpad for Overlay");
+  }
+  server_ready = 1;
   if (rp_standby) {
     fprintf(log, "Remote Play ended; Avcap capture resumed\\n");
     rp_standby = 0;

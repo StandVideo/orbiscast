@@ -13,6 +13,7 @@ void ps4_rtmp_bridge_feed_video(const uint8_t *annexb, size_t len, uint32_t pts9
 void ps4_rtmp_bridge_feed_aac(const uint8_t *aac_raw, size_t len, uint32_t ts_ms);
 void ps4_rtmp_bridge_set_standby(int standby);
 int ps4_rtmp_bridge_is_standby(void);
+void ps4_rtmp_bridge_notify(const char *msg);
 int ps4_rtmp_bridge_is_active(void);
 size_t ps4_rtmp_bridge_status_json(char *out, size_t cap);
 

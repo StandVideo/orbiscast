@@ -18,6 +18,26 @@
 #define ORBISCAST_CFG "/data/orbiscast/rtmp.cfg"
 #define ORBISCAST_STATE "/data/orbiscast/streaming"
 
+#ifdef ORBISCAST_PS4_NOTIFY
+typedef struct {
+  char pad[45];
+  char message[3075];
+} oc_notify_req_t;
+extern int sceKernelSendNotificationRequest(int, oc_notify_req_t *, size_t, int);
+#endif
+
+void ps4_rtmp_bridge_notify(const char *msg) {
+  if (!msg || !msg[0]) {
+    return;
+  }
+#ifdef ORBISCAST_PS4_NOTIFY
+  oc_notify_req_t req;
+  memset(&req, 0, sizeof(req));
+  snprintf(req.message, sizeof(req.message), "%s", msg);
+  (void)sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+#endif
+}
+
 typedef struct {
   uint8_t *data;
   size_t len;
@@ -213,6 +233,7 @@ static void *rtmp_worker_main(void *arg) {
       pthread_mutex_lock(&bridge.lock);
       bridge.reconnects++;
       pthread_mutex_unlock(&bridge.lock);
+      ps4_rtmp_bridge_notify("OrbisCast: Reconnecting...");
       if (sleep_interruptible_ms(2000 * attempts)) {
         break;
       }
@@ -234,6 +255,10 @@ static void *rtmp_worker_main(void *arg) {
       bridge.started_ms = mono_ms();
     }
     pthread_mutex_unlock(&bridge.lock);
+
+    char live_msg[96];
+    snprintf(live_msg, sizeof(live_msg), "OrbisCast: LIVE (%dx%d %dfps)", width, height, fps);
+    ps4_rtmp_bridge_notify(live_msg);
 
     int send_failed = 0;
     for (;;) {
@@ -302,6 +327,7 @@ static void *rtmp_worker_main(void *arg) {
     bridge.count = 0;
     bridge.wait_keyframe = 1;
     pthread_mutex_unlock(&bridge.lock);
+    ps4_rtmp_bridge_notify("OrbisCast: Stream interrupted, reconnecting...");
     if (sleep_interruptible_ms(2000 * attempts)) {
       break;
     }
@@ -311,10 +337,13 @@ static void *rtmp_worker_main(void *arg) {
   write_state_marker(0);
 
   pthread_mutex_lock(&bridge.lock);
+  int was_err = (!bridge.stopping && bridge.last_error != 0);
   bridge.connected = 0;
   bridge.active = 0;
   bridge.started_ms = 0;
   pthread_mutex_unlock(&bridge.lock);
+  ps4_rtmp_bridge_notify(was_err ? "OrbisCast: Broadcast failed (check stream key/network)"
+                                 : "OrbisCast: Broadcast stopped");
   return NULL;
 }
 
@@ -468,9 +497,16 @@ void ps4_rtmp_bridge_feed_aac(const uint8_t *aac_raw, size_t len, uint32_t ts_ms
 }
 
 void ps4_rtmp_bridge_set_standby(int standby) {
+  int next = standby ? 1 : 0;
   pthread_mutex_lock(&bridge.lock);
-  bridge.standby = standby ? 1 : 0;
+  int prev = bridge.standby;
+  bridge.standby = next;
   pthread_mutex_unlock(&bridge.lock);
+  if (next && !prev) {
+    ps4_rtmp_bridge_notify("OrbisCast: Standby (Remote Play active)");
+  } else if (!next && prev) {
+    ps4_rtmp_bridge_notify("OrbisCast: Capture resumed (720p60)");
+  }
 }
 
 int ps4_rtmp_bridge_is_standby(void) {
