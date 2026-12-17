@@ -10,7 +10,8 @@ Stream directly from your PS4 or PS5 to **Twitch**, **YouTube**, or any **RTMP**
 
 [![C11](https://img.shields.io/badge/C-11-00599C?style=flat-square&logo=c&logoColor=white)](https://en.cppreference.com/w/c/11)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-PS4%20(GoldHEN)-003791?style=flat-square&logo=playstation&logoColor=white)](#firmware-support)
+[![PS4](https://img.shields.io/badge/PS4-GoldHEN%20(Verified)-003791?style=flat-square&logo=playstation&logoColor=white)](#firmware-support)
+[![PS5](https://img.shields.io/badge/PS5-Experimental-0070D1?style=flat-square&logo=playstation&logoColor=white)](#firmware-support)
 [![Release](https://img.shields.io/github/v/release/thedavidweng/orbiscast?style=flat-square)](https://github.com/thedavidweng/orbiscast/releases)
 
 </div>
