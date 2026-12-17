@@ -2,8 +2,8 @@
 
 <img src="assets/banner.png" alt="OrbisCast" width="100%" />
 
-**Live-stream a jailbroken PS4 straight to Twitch, YouTube, Bilibili or any RTMP server.**<br>
-Hardware H.264 and AAC encoded on the console. No capture card, no PC, no PSN.
+**Stream from a jailbroken PS4 or PS5 straight to Twitch, YouTube, Bilibili or any RTMP server.**<br>
+PS5 support is experimental.
 
 [![Release](https://img.shields.io/github/v/release/thedavidweng/orbiscast?style=flat-square&color=111214&labelColor=1F2023)](https://github.com/thedavidweng/orbiscast/releases)
 [![PS4](https://img.shields.io/badge/PS4-GoldHEN-111214?style=flat-square&labelColor=1F2023)](#firmware-support)
@@ -50,15 +50,13 @@ Hardware H.264 and AAC encoded on the console. No capture card, no PC, no PSN.
 
 ### Option 1: PS4 `.pkg` App (Recommended)
 
-1. Download `OrbisCast-v<VERSION>.pkg` from [GitHub Releases](https://github.com/thedavidweng/orbiscast/releases) and verify `SHA256SUMS.txt`.
-2. Ensure **GoldHEN** is active with **Plugin Loader** and **BinLoader Server (`9090`)** enabled.
-3. Install `OrbisCast-v<VERSION>.pkg` via **GoldHEN → Package Installer** (USB or `/data/pkg`) or Remote Package Installer.
-4. Launch **OrbisCast** from the PS4 home screen:
-   - Installs `orbiscast_audio_tap.prx` into `/data/GoldHEN/plugins/` and registers it in `/data/GoldHEN/plugins.ini`.
-   - Starts `orbiscast-daemon.elf` in the background on port `7520`.
-   - Opens the OrbisCast app home on the TV.
+1. Download `OrbisCast-v<VERSION>.pkg` from [GitHub Releases](https://github.com/thedavidweng/orbiscast/releases).
+2. Copy it to your PS4 and install it.
+3. Open **OrbisCast** from the home screen.
 
-### Option 2: PS4 Direct Payload (BinLoader `9090`)
+If OrbisCast says it couldn't start, turn on **BinLoader Server** in GoldHEN Settings and open it again.
+
+### Option 2: PS4 Direct Payload (for development)
 
 Push `orbiscast-daemon.elf` directly to `<PS4_IP>:9090` with `socat`/`nc`, then open `http://<PS4_IP>:7520/` from any browser on your LAN.
 
