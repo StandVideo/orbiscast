@@ -190,9 +190,9 @@ m = m.replace(m_var, "  unsigned retries = 0;\n  int rp_standby = 0;", 1)
 m_open = """  if (rc < 0 || !handle) {
     /* libSceAvcap may reserve its capture-ID bitmap before the IPC open"""
 assert m_open in m
-m_open_fix = """  if ((uint32_t)rc == 0x80a70008u && !handle && server_ready && pbs_h264_server_running()) {
+m_open_fix = """  if (((uint32_t)rc == 0x80a70008u || (rp_standby && (uint32_t)rc == 0x80a7000au)) && !handle && server_ready && pbs_h264_server_running()) {
     if (!rp_standby) {
-      fprintf(log, "Avcap busy (0x80a70008); entering Remote Play standby\\n");
+      fprintf(log, "Avcap busy (%08x); entering Remote Play standby\\n", (unsigned)rc);
       ps4_rtmp_bridge_set_standby(1);
       rp_standby = 1;
     }
@@ -236,17 +236,29 @@ m_retry = """  if ((server_ready && !pbs_h264_server_running()) || retries >= 3 
       (deadline && milliseconds() >= deadline)) {"""
 assert m_retry in m
 m_retry_fix = """  if (rp_standby) {
-    if (!pbs_h264_server_running() || (deadline && milliseconds() >= deadline)) {
-      ps4_rtmp_bridge_set_standby(0);
-      goto cleanup;
-    }
     pbs_h264_discontinuity();
-    for (int w = 0; w < 10 && pbs_h264_server_running(); w++) usleep(200000);
-    if (!pbs_h264_server_running()) {
-      ps4_rtmp_bridge_set_standby(0);
-      goto cleanup;
+    while (pbs_h264_server_running() && (!deadline || milliseconds() < deadline)) {
+      unsigned char native_rp = 1;
+      int rp_rc = pbs_ps4_remoteplay_status(&native_rp);
+      if (rp_rc >= 0 && native_rp == 0) {
+        for (int w = 0; w < 5 && pbs_h264_server_running(); w++) usleep(200000);
+        if (!pbs_h264_server_running()) break;
+        if (initialized) {
+          int trc = pbs_ps4_term();
+          fprintf(log, "Standby Term -> %08x\\n", trc);
+          initialized = 0;
+        }
+        int irc = pbs_ps4_init();
+        fprintf(log, "Standby Re-Init -> %08x\\n", irc);
+        if (irc == 0) {
+          initialized = 1;
+          goto capture_open;
+        }
+      }
+      for (int w = 0; w < 5 && pbs_h264_server_running(); w++) usleep(200000);
     }
-    goto capture_open;
+    ps4_rtmp_bridge_set_standby(0);
+    goto cleanup;
   }
 """ + m_retry
 m = m.replace(m_retry, m_retry_fix, 1)
