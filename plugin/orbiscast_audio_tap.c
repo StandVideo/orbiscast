@@ -62,13 +62,12 @@ typedef struct {
   void *callback_init;
   uint16_t width, height, pos_x, pos_y;
   uint32_t parts;
-  uint32_t pad0;
-  void *header_param;
+  uint16_t header_width, header_pos_x, header_pos_y, pad0;
+  uint32_t control;
   void *ime_param;
   void *webview_param;
   uint32_t animation;
-  uint8_t reserved[202];
-  uint16_t pad1;
+  uint8_t reserved[204];
 } oc_web_dialog_param_t;
 _Static_assert(sizeof(oc_web_dialog_param_t) == 328, "web dialog param size");
 
@@ -233,11 +232,11 @@ static int local_http_call(const char *method, const char *path, char *resp, siz
 static void handle_quick_toggle(void) {
   char buf[512];
   if (local_http_call("GET", "/rtmp/status", buf, sizeof(buf)) != 0) {
-    oc_plugin_notify("OrbisCast daemon is not running");
+    oc_plugin_notify("OrbisCast isn't running. Open it from the home screen.");
     return;
   }
   if (strstr(buf, "\"standby\":true")) {
-    oc_plugin_notify("OrbisCast: Standby (Remote Play active)");
+    oc_plugin_notify("OrbisCast · Paused for Remote Play. Resumes when it disconnects.");
     return;
   }
   if (strstr(buf, "\"active\":true")) {
@@ -245,27 +244,18 @@ static void handle_quick_toggle(void) {
     return;
   }
   if (local_http_call("POST", "/rtmp/start", buf, sizeof(buf)) != 0 || !strstr(buf, "\"ok\":true")) {
-    oc_plugin_notify("OrbisCast: Save stream key first (L1+R1+Touchpad)");
+    oc_plugin_notify("OrbisCast · Choose where to stream first. Open OrbisCast from the home screen.");
   }
 }
 
 static void handle_open_overlay(void) {
   char buf[256];
   if (local_http_call("GET", "/rtmp/status", buf, sizeof(buf)) != 0) {
-    oc_plugin_notify("OrbisCast daemon is not running");
+    oc_plugin_notify("OrbisCast isn't running. Open it from the home screen.");
     return;
   }
-  (void)sceSysmoduleLoadModule(ORBIS_SYSMODULE_WEB_BROWSER_DIALOG);
   int32_t m_cd = sceKernelLoadStartModule("libSceCommonDialog.sprx", 0, NULL, 0, NULL, NULL);
   int32_t m_us = sceKernelLoadStartModule("libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
-  int32_t m_wb = sceKernelLoadStartModule("libSceWebBrowserDialog.sprx", 0, NULL, 0, NULL, NULL);
-  if (m_wb < 0) {
-    m_wb = sceKernelLoadStartModule("/system/common/lib/libSceWebBrowserDialog.sprx", 0, NULL, 0, NULL, NULL);
-  }
-  if (m_wb < 0) {
-    oc_plugin_notify("OrbisCast: Web overlay unavailable in this title");
-    return;
-  }
 
   dlg_init_fn p_cd_init = NULL;
   user_init_fn p_get_user = NULL;
@@ -280,24 +270,35 @@ static void handle_open_overlay(void) {
   if (m_us >= 0) {
     (void)sceKernelDlsym(m_us, "sceUserServiceGetInitialUser", (void **)&p_get_user);
   }
+  if (p_cd_init) {
+    (void)p_cd_init();
+  }
+
+  (void)sceSysmoduleLoadModule(ORBIS_SYSMODULE_WEB_BROWSER_DIALOG);
+  int32_t m_wb = sceKernelLoadStartModule("libSceWebBrowserDialog.sprx", 0, NULL, 0, NULL, NULL);
+  if (m_wb < 0) {
+    m_wb = sceKernelLoadStartModule("/system/common/lib/libSceWebBrowserDialog.sprx", 0, NULL, 0, NULL, NULL);
+  }
+  if (m_wb < 0) {
+    oc_plugin_notify("OrbisCast · This game can't show the quick menu. Use Web Studio on your phone.");
+    return;
+  }
+
   (void)sceKernelDlsym(m_wb, "sceWebBrowserDialogInitialize", (void **)&p_wb_init);
   (void)sceKernelDlsym(m_wb, "sceWebBrowserDialogOpen", (void **)&p_wb_open);
   (void)sceKernelDlsym(m_wb, "sceWebBrowserDialogUpdateStatus", (void **)&p_wb_status);
   (void)sceKernelDlsym(m_wb, "sceWebBrowserDialogTerminate", (void **)&p_wb_term);
 
   if (!p_wb_init || !p_wb_open || !p_wb_status || !p_wb_term) {
-    oc_plugin_notify("OrbisCast: Overlay symbols unavailable");
+    oc_plugin_notify("OrbisCast · This game can't show the quick menu. Use Web Studio on your phone.");
     return;
-  }
-  if (p_cd_init) {
-    (void)p_cd_init();
   }
   int32_t user_id = 0;
   if (p_get_user) {
     (void)p_get_user(&user_id);
   }
   if (p_wb_init() < 0) {
-    oc_plugin_notify("OrbisCast: Close active system dialog first");
+    oc_plugin_notify("OrbisCast · Close the open system window, then try again.");
     return;
   }
 
@@ -308,14 +309,14 @@ static void handle_open_overlay(void) {
   param.size = sizeof(param);
   param.mode = 1;
   param.user_id = user_id;
-  param.url = "http://127.0.0.1:7520/";
+  param.url = "http://127.0.0.1:7520/overlay";
 
   if (p_wb_open(&param) >= 0) {
     while (g_running && p_wb_status() == ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
       sceKernelUsleep(50000);
     }
   } else {
-    oc_plugin_notify("OrbisCast: Could not open overlay dialog");
+    oc_plugin_notify("OrbisCast · This game can't show the quick menu. Use Web Studio on your phone.");
   }
   (void)p_wb_term();
 }

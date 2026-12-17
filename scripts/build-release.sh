@@ -9,6 +9,10 @@ VERSION=${ORBISCAST_VERSION:-0.1.0}
 APP_VER=${ORBISCAST_APP_VER:-01.00}
 CONTENT_ID="IV0000-ORBC00001_00-ORBISCAST0000000"
 
+: "${ORBISCAST_GOOGLE_CLIENT_ID:?Set ORBISCAST_GOOGLE_CLIENT_ID and ORBISCAST_GOOGLE_CLIENT_SECRET to a Google TV and Limited Input OAuth client (see README)}"
+: "${ORBISCAST_GOOGLE_CLIENT_SECRET:?Set ORBISCAST_GOOGLE_CLIENT_SECRET (see README)}"
+export ORBISCAST_GOOGLE_CLIENT_ID ORBISCAST_GOOGLE_CLIENT_SECRET
+
 if [[ ! -d "$PBS_SRC/payload" ]]; then
   echo "Missing PBS-Payload checkout at $PBS_SRC" >&2
   exit 1
@@ -34,14 +38,31 @@ python3 - "$TMP_STAGE/payload/src/common/http/server.c" \
           "$TMP_STAGE/payload/src/platform/ps4/system/kernel_write.c" \
           "$TMP_STAGE/payload/web/h264.html" \
           "$ROOT/web/orbiscast_panel.html" \
-          "$TMP_STAGE/payload/src/platform/ps4/main.c" << 'PY'
+          "$TMP_STAGE/payload/src/platform/ps4/main.c" \
+          "$ROOT/assets/brand/favicon.svg" \
+          "$ROOT/web/overlay.html" \
+          "$ROOT/web/app.html" \
+          "$ROOT/web/oauth.js" \
+          "$TMP_STAGE/payload/src/ps4_stream/orbiscast_pages.h" << 'PY'
+import os
+import re
 import sys
+import urllib.parse
 
-srv_path, bld_path, kw_path, html_path, panel_path, main_path = sys.argv[1:7]
+srv_path, bld_path, kw_path, html_path, panel_path, main_path, favicon_path, overlay_path, app_path, oauth_path, pages_path = sys.argv[1:12]
 
 # 1. Inject OrbisCast RTMP panel into embedded Web UI
 html = open(html_path, "r", encoding="utf-8").read()
 panel = open(panel_path, "r", encoding="utf-8").read()
+assert "<title>" in html and "</title>" in html
+html = re.sub(r"<title>.*?</title>", "<title>OrbisCast Web Studio</title>", html, count=1)
+icon_anchor = '<link rel="icon" href="'
+assert icon_anchor in html
+href_start = html.index(icon_anchor) + len(icon_anchor)
+assert html.startswith("data:image/png;base64,", href_start)
+href_end = html.index('"', href_start)
+favicon = "data:image/svg+xml," + urllib.parse.quote(open(favicon_path, "r", encoding="utf-8").read())
+html = html[:href_start] + favicon + html[href_end:]
 if "<body>" in html:
     html = html.replace("<body>", "<body>\n" + panel, 1)
 elif "<body " in html:
@@ -50,6 +71,23 @@ elif "<body " in html:
 else:
     html = panel + html
 open(html_path, "w", encoding="utf-8").write(html)
+
+def oc_c_escape(text):
+    return text.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "\\n").replace("?", r"\?")
+
+overlay = oc_c_escape(open(overlay_path, "r", encoding="utf-8").read())
+app = oc_c_escape(open(app_path, "r", encoding="utf-8").read())
+oauth = open(oauth_path, "r", encoding="utf-8").read()
+for name in ("ORBISCAST_GOOGLE_CLIENT_ID", "ORBISCAST_GOOGLE_CLIENT_SECRET"):
+    assert oauth.count("@" + name + "@") == 1
+    oauth = oauth.replace("@" + name + "@", os.environ[name])
+oauth = oc_c_escape(oauth)
+open(pages_path, "w", encoding="utf-8").write(
+    "#pragma once\n"
+    'static const char OC_OVERLAY_HTML[] = "' + overlay + '";\n'
+    'static const char OC_APP_HTML[] = "' + app + '";\n'
+    'static const char OC_OAUTH_JS[] = "' + oauth + '";\n'
+)
 
 # 2. Ensure FW 9.00 verified SDK copyin fallback in kernel_write.c
 kw = open(kw_path, "r", encoding="utf-8").read()
@@ -89,7 +127,9 @@ assert inc_anchor in srv
 url_dec_helper = """
 #include "ps4_stream/rtmp_bridge.h"
 #include "ps4_stream/aac_udp.h"
-static void oc_urldecode(const char *src, char *dst, size_t cap) {
+#include "ps4_stream/orbiscast_pages.h"
+#include <fcntl.h>
+static size_t oc_urldecode(const char *src, char *dst, size_t cap) {
   size_t di = 0;
   for (size_t si = 0; src[si] && di + 1 < cap; si++) {
     if (src[si] == '%' && src[si + 1] && src[si + 2]) {
@@ -103,8 +143,42 @@ static void oc_urldecode(const char *src, char *dst, size_t cap) {
     }
   }
   dst[di] = '\\0';
+  return di;
+}
+static int oc_write_settings(const char *data, size_t len) {
+  mkdir("/data/orbiscast", 0755);
+  const char *tmp_path = "/data/orbiscast/settings.json.tmp";
+  int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0) return -1;
+  if (fchmod(fd, 0600) != 0) {
+    close(fd);
+    unlink(tmp_path);
+    return -1;
+  }
+  size_t off = 0;
+  while (off < len) {
+    ssize_t written = write(fd, data + off, len - off);
+    if (written <= 0) {
+      close(fd);
+      unlink(tmp_path);
+      return -1;
+    }
+    off += (size_t)written;
+  }
+  if (close(fd) != 0 || rename(tmp_path, "/data/orbiscast/settings.json") != 0) {
+    unlink(tmp_path);
+    return -1;
+  }
+  return 0;
 }"""
 srv = srv.replace(inc_anchor, inc_anchor + url_dec_helper, 1)
+
+request_anchor = "  char request[4096], method[12], path[1024]; size_t used = 0;"
+assert request_anchor in srv
+srv = srv.replace(request_anchor, "  char request[8192], method[12], path[6163]; size_t used = 0;", 1)
+scan_anchor = '  if (sscanf(request, "%11s %1023s", method, path) != 2) goto done;'
+assert scan_anchor in srv
+srv = srv.replace(scan_anchor, '  if (sscanf(request, "%11s %6162s", method, path) != 2) goto done;', 1)
 
 pub_anchor = "    } else { live.rec_frames++; live.rec_bytes += length; }\n  }\n  pthread_cond_broadcast(&live.changed);\n  pthread_mutex_unlock(&live.lock);"
 assert pub_anchor in srv
@@ -130,6 +204,30 @@ rtmp_routes = route_anchor + """
     char j[320];
     size_t jn = ps4_rtmp_bridge_status_json(j, sizeof(j));
     reply(fd, "application/json", j, jn);
+  } else if (!strcmp(method, "GET") && !strcmp(path, "/overlay")) {
+    reply(fd, "text/html; charset=utf-8", OC_OVERLAY_HTML, sizeof(OC_OVERLAY_HTML) - 1);
+  } else if (!strcmp(method, "GET") && !strcmp(path, "/app")) {
+    reply(fd, "text/html; charset=utf-8", OC_APP_HTML, sizeof(OC_APP_HTML) - 1);
+  } else if (!strcmp(method, "GET") && !strcmp(path, "/oc/oauth.js")) {
+    reply(fd, "text/javascript; charset=utf-8", OC_OAUTH_JS, sizeof(OC_OAUTH_JS) - 1);
+  } else if (!strcmp(method, "GET") && !strcmp(path, "/oc/settings")) {
+    FILE *settings_file = fopen("/data/orbiscast/settings.json", "rb");
+    if (!settings_file) {
+      reply(fd, "application/json", "{}", 2);
+    } else {
+      char settings[2048];
+      size_t settings_len = fread(settings, 1, sizeof(settings), settings_file);
+      fclose(settings_file);
+      reply(fd, "application/json", settings, settings_len);
+    }
+  } else if (!strcmp(method, "POST") && !strncmp(path, "/oc/settings?data=", 18)) {
+    char decoded[2050];
+    size_t decoded_len = oc_urldecode(path + 18, decoded, sizeof(decoded));
+    if (decoded_len <= 2048 && decoded[0] == '{' && oc_write_settings(decoded, decoded_len) == 0) {
+      reply(fd, "application/json", "{\\"ok\\":true}", 11);
+    } else {
+      reply(fd, "application/json", "{\\"ok\\":false}", 12);
+    }
   } else if (!strcmp(method, "POST") && !strncmp(path, "/rtmp/config?url=", 17)) {
     char decoded[512];
     oc_urldecode(path + 17, decoded, sizeof(decoded));
@@ -168,6 +266,15 @@ srv = srv.replace(route_anchor, rtmp_routes, 1)
 stop_anchor = "void pbs_h264_server_stop(void) {"
 assert stop_anchor in srv
 srv = srv.replace(stop_anchor, stop_anchor + "\n  ps4_rtmp_bridge_stop();\n  orbiscast_audio_udp_stop();", 1)
+# Exiting the daemon runs the capture teardown inside SceRemotePlay, which left
+# Remote Play crashing until the console rebooted. Remove the HTTP route that
+# exits the daemon; it keeps running until the console powers off.
+stop_route = """  } else if (!strcmp(method, "POST") && !strcmp(path, "/stop")) {
+    reply(fd, "application/json", "{}", 2);
+    pbs_h264_server_stop();
+"""
+assert stop_route in srv
+srv = srv.replace(stop_route, "", 1)
 open(srv_path, "w", encoding="utf-8").write(srv)
 
 # 4. Add OrbisCast sources + vo-aacenc flags to payload/build.sh (both PS4 & PS5)
@@ -217,7 +324,7 @@ assert m_ready in m
 m = m.replace(
     m_ready,
     """  if (!server_ready) {
-    ps4_rtmp_bridge_notify("OrbisCast Ready (720p60)\\nIn-game: L1+R1+Touchpad for Overlay");
+    ps4_rtmp_bridge_notify("OrbisCast is ready. Hold L1+R1+Touchpad in a game for the quick menu.");
   }
   server_ready = 1;
   if (rp_standby) {
@@ -314,7 +421,7 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets | ssh -o
         -c /work/launcher/main.c -o /work/out/launcher.o
       ld.lld -m elf_x86_64 -pie --script \$TC/link.x --eh-frame-hdr \
         -L\$TC/lib /work/out/launcher.o \$TC/lib/crt1.o \
-        -lc -lkernel -lSceNet -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog -lSceMsgDialog \
+        -lc -lkernel -lSceNet -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog -lSceMsgDialog -lSceVideoOut \
         -o /work/out/launcher.elf
       \$TC/bin/linux/create-fself -in /work/out/launcher.elf --out /work/out/launcher.oelf --eboot /work/stage/eboot.bin --paid 0x3800000000000011
 
