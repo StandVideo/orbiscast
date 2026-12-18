@@ -1,3 +1,5 @@
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +14,9 @@
 #include <orbis/libkernel.h>
 
 #define ORBISCAST_STATE_PATH "/data/orbiscast/streaming"
-#define ORBISCAST_HTTP_PORT 7520
+#define ORBISCAST_PLUGIN_LOG "/data/orbiscast/plugin.log"
+#define ORBISCAST_HTTP_PORT_BASE 7520
+#define ORBISCAST_HTTP_PORT_SCAN 10
 #define ORBISCAST_UDP_PORT 7521
 #define RING_SLOTS 64
 #define MAX_PCM_FRAMES 1024
@@ -74,6 +78,7 @@ _Static_assert(sizeof(oc_web_dialog_param_t) == 328, "web dialog param size");
 typedef int (*dlg_init_fn)(void);
 typedef int (*dlg_open_fn)(oc_web_dialog_param_t *);
 typedef int (*dlg_status_fn)(void);
+typedef int (*dlg_close_fn)(void);
 typedef int (*dlg_term_fn)(void);
 typedef int (*user_init_fn)(int32_t *);
 
@@ -115,6 +120,26 @@ static volatile int g_action = ACTION_NONE;
 static uint64_t g_hold_start_us = 0;
 static uint32_t g_hold_combo = 0;
 static uint64_t g_cooldown_until_us = 0;
+static uint16_t g_daemon_port = 0;
+static volatile int g_audio_tapped = 0;
+static int g_logged_audio_tap = 0;
+
+static void oc_plugin_log(const char *fmt, ...) {
+  char line[256];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  if (n <= 0) {
+    return;
+  }
+  size_t len = (size_t)n >= sizeof(line) ? sizeof(line) - 1 : (size_t)n;
+  int fd = sceKernelOpen(ORBISCAST_PLUGIN_LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (fd >= 0) {
+    (void)sceKernelWrite(fd, line, len);
+    sceKernelClose(fd);
+  }
+}
 
 static net_socket_fn p_net_socket = NULL;
 static net_setsockopt_fn p_net_setsockopt = NULL;
@@ -192,7 +217,7 @@ static int resolve_net_api(void) {
   return 1;
 }
 
-static int local_http_call(const char *method, const char *path, char *resp, size_t resp_cap) {
+static int local_http_call_port(uint16_t port, const char *method, const char *path, char *resp, size_t resp_cap) {
   if (!resolve_net_api()) {
     return -1;
   }
@@ -204,7 +229,7 @@ static int local_http_call(const char *method, const char *path, char *resp, siz
   memset(&dst, 0, sizeof(dst));
   dst.sin_len = (uint8_t)sizeof(dst);
   dst.sin_family = ORBIS_NET_AF_INET;
-  dst.sin_port = __builtin_bswap16((uint16_t)ORBISCAST_HTTP_PORT);
+  dst.sin_port = __builtin_bswap16(port);
   dst.sin_addr.s_addr = __builtin_bswap32(0x7f000001u);
   if (p_net_connect(s, &dst, sizeof(dst)) < 0) {
     p_net_close(s);
@@ -229,9 +254,25 @@ static int local_http_call(const char *method, const char *path, char *resp, siz
   return 0;
 }
 
+static uint16_t find_daemon_port(char *status_buf, size_t status_cap) {
+  if (g_daemon_port && local_http_call_port(g_daemon_port, "GET", "/rtmp/status", status_buf, status_cap) == 0) {
+    return g_daemon_port;
+  }
+  for (uint16_t p = ORBISCAST_HTTP_PORT_BASE; p < ORBISCAST_HTTP_PORT_BASE + ORBISCAST_HTTP_PORT_SCAN; p++) {
+    if (local_http_call_port(p, "GET", "/rtmp/status", status_buf, status_cap) == 0) {
+      g_daemon_port = p;
+      return p;
+    }
+  }
+  g_daemon_port = 0;
+  return 0;
+}
+
 static void handle_quick_toggle(void) {
   char buf[512];
-  if (local_http_call("GET", "/rtmp/status", buf, sizeof(buf)) != 0) {
+  uint16_t port = find_daemon_port(buf, sizeof(buf));
+  oc_plugin_log("toggle: port=%u\n", (unsigned)port);
+  if (!port) {
     oc_plugin_notify("OrbisCast isn't running. Open it from the home screen.");
     return;
   }
@@ -240,17 +281,19 @@ static void handle_quick_toggle(void) {
     return;
   }
   if (strstr(buf, "\"active\":true")) {
-    (void)local_http_call("POST", "/rtmp/stop", buf, sizeof(buf));
+    (void)local_http_call_port(port, "POST", "/rtmp/stop", buf, sizeof(buf));
     return;
   }
-  if (local_http_call("POST", "/rtmp/start", buf, sizeof(buf)) != 0 || !strstr(buf, "\"ok\":true")) {
+  if (local_http_call_port(port, "POST", "/rtmp/start", buf, sizeof(buf)) != 0 || !strstr(buf, "\"ok\":true")) {
     oc_plugin_notify("OrbisCast · Choose where to stream first. Open OrbisCast from the home screen.");
   }
 }
 
 static void handle_open_overlay(void) {
   char buf[256];
-  if (local_http_call("GET", "/rtmp/status", buf, sizeof(buf)) != 0) {
+  uint16_t port = find_daemon_port(buf, sizeof(buf));
+  oc_plugin_log("overlay: triggered port=%u\n", (unsigned)port);
+  if (!port) {
     oc_plugin_notify("OrbisCast isn't running. Open it from the home screen.");
     return;
   }
@@ -262,6 +305,7 @@ static void handle_open_overlay(void) {
   dlg_init_fn p_wb_init = NULL;
   dlg_open_fn p_wb_open = NULL;
   dlg_status_fn p_wb_status = NULL;
+  dlg_close_fn p_wb_close = NULL;
   dlg_term_fn p_wb_term = NULL;
 
   if (m_cd >= 0) {
@@ -270,9 +314,7 @@ static void handle_open_overlay(void) {
   if (m_us >= 0) {
     (void)sceKernelDlsym(m_us, "sceUserServiceGetInitialUser", (void **)&p_get_user);
   }
-  if (p_cd_init) {
-    (void)p_cd_init();
-  }
+  int cd_rc = p_cd_init ? p_cd_init() : -1;
 
   (void)sceSysmoduleLoadModule(ORBIS_SYSMODULE_WEB_BROWSER_DIALOG);
   int32_t m_wb = sceKernelLoadStartModule("libSceWebBrowserDialog.sprx", 0, NULL, 0, NULL, NULL);
@@ -280,6 +322,7 @@ static void handle_open_overlay(void) {
     m_wb = sceKernelLoadStartModule("/system/common/lib/libSceWebBrowserDialog.sprx", 0, NULL, 0, NULL, NULL);
   }
   if (m_wb < 0) {
+    oc_plugin_log("overlay: load WebBrowserDialog failed rc=0x%08x\n", (unsigned)m_wb);
     oc_plugin_notify("OrbisCast · This game can't show the quick menu. Use Web Studio on your phone.");
     return;
   }
@@ -287,9 +330,11 @@ static void handle_open_overlay(void) {
   (void)sceKernelDlsym(m_wb, "sceWebBrowserDialogInitialize", (void **)&p_wb_init);
   (void)sceKernelDlsym(m_wb, "sceWebBrowserDialogOpen", (void **)&p_wb_open);
   (void)sceKernelDlsym(m_wb, "sceWebBrowserDialogUpdateStatus", (void **)&p_wb_status);
+  (void)sceKernelDlsym(m_wb, "sceWebBrowserDialogClose", (void **)&p_wb_close);
   (void)sceKernelDlsym(m_wb, "sceWebBrowserDialogTerminate", (void **)&p_wb_term);
 
   if (!p_wb_init || !p_wb_open || !p_wb_status || !p_wb_term) {
+    oc_plugin_log("overlay: missing symbols\n");
     oc_plugin_notify("OrbisCast · This game can't show the quick menu. Use Web Studio on your phone.");
     return;
   }
@@ -297,24 +342,38 @@ static void handle_open_overlay(void) {
   if (p_get_user) {
     (void)p_get_user(&user_id);
   }
-  if (p_wb_init() < 0) {
+  int init_rc = p_wb_init();
+  if (init_rc < 0) {
+    oc_plugin_log("overlay: wb_init failed cd=0x%08x init=0x%08x\n", (unsigned)cd_rc, (unsigned)init_rc);
     oc_plugin_notify("OrbisCast · Close the open system window, then try again.");
     return;
   }
+
+  char overlay_url[64];
+  snprintf(overlay_url, sizeof(overlay_url), "http://127.0.0.1:%u/overlay", (unsigned)port);
 
   oc_web_dialog_param_t param;
   memset(&param, 0, sizeof(param));
   param.base.size = (uint32_t)sizeof(param.base);
   param.base.magic = (uint32_t)(ORBIS_COMMON_DIALOG_MAGIC_NUMBER + (uint64_t)(uintptr_t)&param.base);
   param.size = sizeof(param);
-  param.mode = 1;
+  param.mode = 2;
+  param.width = 1920;
+  param.height = 1080;
+  param.header_width = 1920;
   param.user_id = user_id;
-  param.url = "http://127.0.0.1:7520/overlay";
+  param.url = overlay_url;
 
-  if (p_wb_open(&param) >= 0) {
-    while (g_running && p_wb_status() == ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
+  int open_rc = p_wb_open(&param);
+  oc_plugin_log("overlay: cd=0x%08x init=0x%08x user=0x%08x open=0x%08x url=%s\n",
+                (unsigned)cd_rc, (unsigned)init_rc, (unsigned)user_id, (unsigned)open_rc, overlay_url);
+  if (open_rc >= 0) {
+    int st = ORBIS_COMMON_DIALOG_STATUS_RUNNING;
+    while (g_running && (st = p_wb_status()) == ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
       sceKernelUsleep(50000);
     }
+    int close_rc = p_wb_close ? p_wb_close() : 0;
+    oc_plugin_log("overlay: finished status=%d close=0x%08x\n", st, (unsigned)close_rc);
   } else {
     oc_plugin_notify("OrbisCast · This game can't show the quick menu. Use Web Studio on your phone.");
   }
@@ -365,6 +424,10 @@ static void *udp_worker(void *arg) {
       uint32_t idx = g_tail % RING_SLOTS;
       if (g_streaming && sock >= 0 && p_net_sendto && g_ring[idx].len > 0) {
         (void)p_net_sendto(sock, g_ring[idx].buf, g_ring[idx].len, 0, &dst, sizeof(dst));
+        if (!g_logged_audio_tap && g_audio_tapped) {
+          g_logged_audio_tap = 1;
+          oc_plugin_log("audio: first UDP PCM packet sent len=%u\n", (unsigned)g_ring[idx].len);
+        }
       }
       g_tail++;
       sent_any = 1;
@@ -516,6 +579,7 @@ static void tap_buffer(int32_t handle, const void *ptr) {
 
   g_ring[idx].len = frames * 4u;
   g_head++;
+  g_audio_tapped = 1;
 }
 
 static int32_t hook_audio_open(int32_t user_id, int32_t type, int32_t index, uint32_t len, uint32_t freq, uint32_t param) {
@@ -623,6 +687,9 @@ int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
     g_hooked_pad_state = install_detour(&d_pad_state, fn_ps, (void *)hook_pad_read_state);
     g_hooked_pad_read = install_detour(&d_pad_read, fn_pr, (void *)hook_pad_read);
   }
+  oc_plugin_log("load: audio=%d/%d/%d/%d pad=%d/%d\n",
+                g_hooked_open, g_hooked_close, g_hooked_output, g_hooked_outputs,
+                g_hooked_pad_state, g_hooked_pad_read);
   return 0;
 }
 

@@ -55,7 +55,7 @@ PS5 support is experimental.
 2. Copy it to your PS4 and install it.
 3. Open **OrbisCast** from the home screen.
 
-If OrbisCast says it couldn't start, turn on **BinLoader Server** in GoldHEN Settings and open it again.
+If OrbisCast says it couldn't start, turn on **BinLoader Server** (labeled **Payload Loader** in some GoldHEN versions) in GoldHEN Settings and open it again.
 
 ### Option 2: PS4 Direct Payload (for development)
 

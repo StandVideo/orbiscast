@@ -274,7 +274,7 @@ int main(void) {
   if (!daemon_port) {
     if (!binloader_ok) {
       show_notice(user_id,
-                  "OrbisCast couldn't connect to BinLoader on port 9090.\nTurn on BinLoader Server in GoldHEN Settings, then open OrbisCast again.");
+                  "OrbisCast couldn't connect to BinLoader on port 9090.\nTurn on BinLoader Server (or Payload Loader) in GoldHEN Settings, then open OrbisCast again.");
     } else {
       char summary[256];
       char msg[512];

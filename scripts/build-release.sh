@@ -42,6 +42,8 @@ python3 - "$TMP_STAGE/payload/src/common/http/server.c" \
           "$TMP_STAGE/payload/build.sh" \
           "$TMP_STAGE/payload/src/platform/ps4/system/kernel_write.c" \
           "$TMP_STAGE/payload/src/platform/ps4/system/layout.c" \
+          "$TMP_STAGE/payload/src/platform/ps4/capture/remote.h" \
+          "$TMP_STAGE/payload/src/platform/ps4/capture/remote.c" \
           "$TMP_STAGE/payload/web/h264.html" \
           "$ROOT/web/orbiscast_panel.html" \
           "$TMP_STAGE/payload/src/platform/ps4/main.c" \
@@ -55,7 +57,7 @@ import re
 import sys
 import urllib.parse
 
-srv_path, bld_path, kw_path, layout_path, html_path, panel_path, main_path, favicon_path, overlay_path, app_path, oauth_path, pages_path = sys.argv[1:13]
+srv_path, bld_path, kw_path, layout_path, rem_h_path, rem_c_path, html_path, panel_path, main_path, favicon_path, overlay_path, app_path, oauth_path, pages_path = sys.argv[1:15]
 
 # 1. Inject OrbisCast RTMP panel into embedded Web UI
 html = open(html_path, "r", encoding="utf-8").read()
@@ -159,7 +161,52 @@ _Static_assert(sizeof allow_nop_mask == sizeof allow_nop, "allow NOP mask");
         sig_anchor + '  {allow_nop, allow_nop_mask, sizeof allow_nop-1, PBS_PS4_LAYOUT_GENERIC},\n',
         1,
     )
+# Bound worker code-cave search strictly to executable PT_LOAD and allow mmap->RX fallback
+# so a second worker boot can never wander past .text into non-executable .data memory.
+caps_anchor = "  out->worker_caps=PBS_PS4_WORKER_CAVE_LEGACY;\n"
+assert caps_anchor in lay
+lay = lay.replace(
+    caps_anchor,
+    "  out->worker_caps=PBS_PS4_WORKER_CAVE_EXEC | PBS_PS4_WORKER_MMAP;\n",
+    1,
+)
 open(layout_path, "w", encoding="utf-8").write(lay)
+
+# 2c. Add in-place Avcap request re-acquisition over the existing worker thread
+# so Remote Play standby recovery never tears down or re-injects into SceRemotePlay.
+rem_h = open(rem_h_path, "r", encoding="utf-8").read()
+rem_h_anchor = "int pbs_ps4_remote_status(unsigned char *status);"
+assert rem_h_anchor in rem_h
+rem_h = rem_h.replace(
+    rem_h_anchor,
+    rem_h_anchor + "\nint pbs_ps4_remote_reacquire(void);",
+    1,
+)
+open(rem_h_path, "w", encoding="utf-8").write(rem_h)
+
+rem_c = open(rem_c_path, "r", encoding="utf-8").read()
+rem_c_anchor = "int pbs_ps4_remote_status(unsigned char *status) {"
+assert rem_c_anchor in rem_c
+rem_reacquire = """int pbs_ps4_remote_reacquire(void) {
+  if (!remote_ready() || !fn_init) return -1;
+  intptr_t fn_set = pbs_resolve_in(ctx.pid, "libSceAvcap.sprx", "sceVshAvcapSetStaticInfo");
+  if (!fn_set) return -1;
+  long init_rc = pbs_inject_call_fast(&ctx, fn_init, (uint64_t[6]){0});
+  fprintf(report, "Standby reacquire Init -> %08lx\\n", (unsigned long)init_rc);
+  if (init_rc == PBS_CALL_TIMEOUT) return -1;
+  uint32_t flags = 3;
+  if (pbs_inject_write_at(&ctx, ctx.scratch + PBS_PS4R_STATIC_OFF, &flags, sizeof flags)) return -1;
+  long set_rc = pbs_inject_call_fast(
+      &ctx, fn_set,
+      (uint64_t[6]){0x15, (uint64_t)(ctx.scratch + PBS_PS4R_STATIC_OFF), sizeof flags, 0, 0, 0});
+  fprintf(report, "Standby reacquire SetStaticInfo(3) -> %08lx\\n", (unsigned long)set_rc);
+  if (set_rc == PBS_CALL_TIMEOUT || (int32_t)set_rc < 0) return -1;
+  return 0;
+}
+
+"""
+rem_c = rem_c.replace(rem_c_anchor, rem_reacquire + rem_c_anchor, 1)
+open(rem_c_path, "w", encoding="utf-8").write(rem_c)
 
 # 3. Wire RTMP bridge + AAC UDP listener + URL decode + /rtmp/* routes in server.c
 srv = open(srv_path, "r", encoding="utf-8").read()
@@ -337,7 +384,7 @@ open(bld_path, "w", encoding="utf-8").write(bld)
 m = open(main_path, "r", encoding="utf-8").read()
 m_inc = '#include "common/http/server.h"'
 assert m_inc in m
-m = m.replace(m_inc, m_inc + '\n#include "ps4_stream/rtmp_bridge.h"', 1)
+m = m.replace(m_inc, m_inc + '\n#include "platform/ps4/capture/remote.h"\n#include "ps4_stream/rtmp_bridge.h"', 1)
 
 m_fw_fail = """  if (!firmware) {
     fprintf(log, "PS4 kernel layout unavailable or unsupported; no capture or kernel patches attempted\\n");"""
@@ -470,15 +517,9 @@ m_retry_fix = """  if (rp_standby) {
       if (rp_rc >= 0 && native_rp == 0) {
         for (int w = 0; w < 5 && pbs_h264_server_running(); w++) usleep(200000);
         if (!pbs_h264_server_running()) break;
-        if (initialized) {
-          int trc = pbs_ps4_term();
-          fprintf(log, "Standby Term -> %08x\\n", trc);
-          initialized = 0;
-        }
-        int irc = pbs_ps4_init();
-        fprintf(log, "Standby Re-Init -> %08x\\n", irc);
-        if (irc == 0) {
-          initialized = 1;
+        int rrc = pbs_ps4_remote_reacquire();
+        fprintf(log, "Standby Reacquire -> %08x\\n", rrc);
+        if (rrc == 0) {
           goto capture_open;
         }
       }
