@@ -74,21 +74,33 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
 <script>
 (function(){
   var $ = function(id){ return document.getElementById(id); };
-  var status = {}, cfg = {}, rec = {}, settings = {}, busy = false, noteTimer = null;
+  var status = {}, cfg = {}, rec = {}, settings = {}, busy = false, noteTimer = null, titleDirty = false, gameDirty = false;
 
   function clock(s){ s = s|0; var m = Math.floor(s%3600/60), x = s%60; return Math.floor(s/3600) + ':' + (m < 10 ? '0' : '') + m + ':' + (x < 10 ? '0' : '') + x; }
   function getJSON(p){ return fetch(p, {cache:'no-store'}).then(function(r){ return r.json(); }); }
-  function post(p){ return fetch(p, {method:'POST'}).then(function(r){ return r.json(); }).catch(function(){ return {ok:false}; }); }
+  function post(p, body){
+    var opts = {method:'POST'};
+    if(body !== undefined){ opts.headers = {'Content-Type':'text/plain'}; opts.body = body; }
+    return fetch(p, opts).then(function(r){
+      return r.json().catch(function(){ return {ok:false}; }).then(function(j){ return r.ok ? j : {ok:false, error:j.error, message:j.message}; });
+    }).catch(function(){ return {ok:false}; });
+  }
+  function startError(j){
+    if(j && j.error === 'standby') return 'Paused while Remote Play is connected.';
+    if(j && j.error === 'active') return 'Already live.';
+    return 'Couldn\'t start the broadcast. Check your network and stream key.';
+  }
   function note(t){ $('note').textContent = t; clearTimeout(noteTimer); noteTimer = setTimeout(function(){ $('note').textContent = ''; }, 4000); }
   function twitch(){ return settings.twitch && settings.twitch.id ? settings.twitch : null; }
   function helix(method, path, body){ return settings.twitch ? OrbisAuth.helix(settings, method, path, body) : Promise.resolve(null); }
 
   function render(){
     var s = status, live = s.connected, state = s.standby ? 'Paused · Remote Play' : live ? 'Live · ' + clock(s.uptime_s) : s.active ? 'Connecting…' : s.configured ? 'Not live' : 'Not set up';
+    var liveDest = s.live_service || s.live_host || settings.dest || 'your server';
     $('panel').className = 'panel ' + (live ? 'live' : s.standby || (s.active && !live) ? 'wait' : s.configured ? 'ready' : '');
     $('state').textContent = state;
     $('live-label').textContent = s.active ? 'End broadcast' : 'Go live';
-    $('live-value').textContent = s.active ? (live ? 'Live on ' + (settings.dest || 'your server') : 'Connecting…') : s.standby ? 'Paused for Remote Play' : s.configured ? 'Ready · ' + (settings.dest || 'RTMP') : 'Set up in the OrbisCast app';
+    $('live-value').textContent = s.active ? (live ? 'Live on ' + liveDest : 'Connecting…') : s.standby ? 'Paused for Remote Play' : s.configured ? 'Ready · ' + (settings.dest || 'RTMP') : 'Set up in the OrbisCast app';
     $('live').setAttribute('aria-disabled', String(!s.active && (!s.configured || s.standby)));
     $('dest').textContent = settings.dest ? settings.dest + (twitch() ? ' · @' + settings.twitch.login : settings.youtube ? ' · ' + settings.youtube.name : '') : 'Not set';
     var locked = s.active || rec.recording;
@@ -104,7 +116,18 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
   }
 
   function refresh(){
-    return Promise.all([getJSON('/rtmp/status'), getJSON('/status.json').catch(function(){ return {}; })]).then(function(r){ status = r[0]; rec = r[1]; render(); }).catch(function(){ $('state').textContent = 'OrbisCast isn\'t running'; });
+    var wasChanging = !!cfg.profile_changing;
+    return Promise.all([getJSON('/rtmp/status'), getJSON('/status.json').catch(function(){ return {}; })]).then(function(r){
+      status = r[0]; rec = r[1];
+      if(wasChanging){
+        getJSON('/config.json').then(function(c){
+          cfg = c;
+          if(!c.profile_changing) note(c.profile_error ? 'Couldn\'t switch resolution. Staying at ' + c.height + 'p.' : 'Resolution set to ' + c.height + 'p.');
+          render();
+        }).catch(function(){});
+      }
+      render();
+    }).catch(function(){ $('state').textContent = 'OrbisCast isn\'t running'; });
   }
 
   function act(id, dir){
@@ -113,12 +136,22 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
     busy = true;
     var done = function(){ busy = false; refresh(); };
     if(id === 'live'){
-      (status.active ? post('/rtmp/stop') : post('/rtmp/start')).then(function(j){ if(!status.active && !j.ok) note('Couldn\'t go live. Check the stream key in the OrbisCast app.'); }).then(done);
+      (status.active ? post('/rtmp/stop') : post('/rtmp/start')).then(function(j){ if(!status.active && !j.ok) note(startError(j)); }).then(done);
     } else if(id === 'rec-row'){
       post(rec.recording ? '/record/stop' : '/record/start').then(done, done);
     } else if(id === 'res-row'){
       var list = cfg.resolutions || [], i = list.indexOf(cfg.height), next = list[(i + (dir || 1) + list.length) % list.length];
-      post('/capture/profile?height=' + next).then(function(){ return getJSON('/config.json'); }).then(function(c){ cfg = c; note('Resolution set to ' + next + 'p.'); }).then(done, done);
+      fetch('/capture/profile?height=' + next, {method:'POST'}).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          if(!r.ok){ note(j.message || 'Couldn\'t change resolution.'); return; }
+          return getJSON('/config.json').then(function(c){
+            cfg = c;
+            if(c.profile_error) note('Couldn\'t switch to ' + next + 'p. Staying at ' + c.height + 'p.');
+            else if(c.profile_changing) note('Switching to ' + (c.requested_height || next) + 'p…');
+            else note('Resolution set to ' + c.height + 'p.');
+          });
+        });
+      }).then(done, done);
     } else if(id === 'clip-row'){
       helix('POST', 'clips?broadcaster_id=' + twitch().id).then(function(c){ note(c && c.data ? 'Clip saved on Twitch.' : 'Couldn\'t create a clip.'); }).then(done);
     } else done();
@@ -126,10 +159,23 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
 
   function saveInfo(){
     var a = twitch(); if(!a) return;
-    var body = {title: $('title').value.trim()}, g = $('game').value.trim();
-    var go = g ? helix('GET', 'search/categories?first=1&query=' + encodeURIComponent(g)).then(function(r){ if(r && r.data && r.data[0]){ body.game_id = r.data[0].id; $('game').value = r.data[0].name; } }) : Promise.resolve();
-    go.then(function(){ return helix('PATCH', 'channels?broadcaster_id=' + a.id, body); }).then(function(r){ note(r ? 'Stream info updated.' : 'Couldn\'t update Twitch.'); });
+    var body = {title: $('title').value.trim()}, g = $('game').value.trim(), matchedGame = null;
+    var go = g ? helix('GET', 'search/categories?first=1&query=' + encodeURIComponent(g)).then(function(r){
+      if(!r || !r.data || !r.data[0]){ note('No category matches "' + g + '".'); return false; }
+      body.game_id = r.data[0].id; matchedGame = r.data[0].name; return true;
+    }) : Promise.resolve(true);
+    go.then(function(ok){
+      if(!ok) return;
+      return helix('PATCH', 'channels?broadcaster_id=' + a.id, body).then(function(r){
+        if(!r){ note('Couldn\'t update Twitch.'); return; }
+        if(matchedGame !== null) $('game').value = matchedGame;
+        titleDirty = gameDirty = false;
+        note('Stream info updated.');
+      });
+    });
   }
+  $('title').addEventListener('input', function(){ titleDirty = true; });
+  $('game').addEventListener('input', function(){ gameDirty = true; });
   $('title').addEventListener('change', saveInfo);
   $('game').addEventListener('change', saveInfo);
 
@@ -138,12 +184,17 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
   function rows(){ return Array.prototype.filter.call(document.querySelectorAll('.row'), function(r){ return !r.hidden; }); }
   function focusRow(r){ if(r.tagName === 'LABEL') r.querySelector('input').focus(); else r.focus(); rows().forEach(function(x){ x.classList.toggle('focus', x === r); }); }
   function current(){ var a = document.activeElement; return a && (a.classList.contains('row') ? a : a.closest ? a.closest('.row') : null); }
-  function move(d){ var list = rows(), i = list.indexOf(current()); focusRow(list[Math.max(0, Math.min(list.length - 1, i + d))]); }
+  function move(d){
+    var list = rows(), i = list.indexOf(current());
+    var target = list[Math.max(0, Math.min(list.length - 1, i + d))];
+    if(document.activeElement && document.activeElement.tagName === 'INPUT') document.activeElement.blur();
+    if(target) focusRow(target);
+  }
   document.addEventListener('focusin', function(){ var c = current(); rows().forEach(function(x){ x.classList.toggle('focus', x === c); }); });
   document.addEventListener('keydown', function(e){
     var k = e.key || '', c = current(), typing = document.activeElement && document.activeElement.tagName === 'INPUT';
-    if(k === 'ArrowDown' || e.keyCode === 40){ e.preventDefault(); if(typing) document.activeElement.blur(); move(1); }
-    else if(k === 'ArrowUp' || e.keyCode === 38){ e.preventDefault(); if(typing) document.activeElement.blur(); move(-1); }
+    if(k === 'ArrowDown' || e.keyCode === 40){ e.preventDefault(); move(1); }
+    else if(k === 'ArrowUp' || e.keyCode === 38){ e.preventDefault(); move(-1); }
     else if(!typing && c && (k === 'ArrowRight' || k === 'ArrowLeft' || e.keyCode === 37 || e.keyCode === 39) && (c.id === 'res-row' || c.id === 'rec-row')){ e.preventDefault(); act(c.id, k === 'ArrowLeft' || e.keyCode === 37 ? -1 : 1); }
   });
 
@@ -152,7 +203,12 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
     return refresh();
   }).then(function(){
     focusRow($('live'));
-    if(twitch()) helix('GET', 'channels?broadcaster_id=' + twitch().id).then(function(ch){ if(ch && ch.data && ch.data[0]){ $('title').value = ch.data[0].title || ''; $('game').value = ch.data[0].game_name || ''; } });
+    if(twitch()) helix('GET', 'channels?broadcaster_id=' + twitch().id).then(function(ch){
+      if(ch && ch.data && ch.data[0]){
+        if(!titleDirty && document.activeElement !== $('title')) $('title').value = ch.data[0].title || '';
+        if(!gameDirty && document.activeElement !== $('game')) $('game').value = ch.data[0].game_name || '';
+      }
+    });
   });
   setInterval(refresh, 2000);
 })();

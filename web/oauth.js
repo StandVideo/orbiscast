@@ -18,19 +18,30 @@ var OrbisAuth = (function(){
     expired:'The code expired. Sign in again to get a new one.',
     no_channel:'This Google account has no YouTube channel.',
     no_key:'This channel has no stream key yet. Open YouTube Studio › Go live once, then sign in again.',
+    no_twitch_key:'Couldn\'t read your Twitch stream key. Try again.',
+    account:'Couldn\'t read your account details. Try again.',
+    rtmp:'The console rejected that stream address. Try again.',
+    settings:'Couldn\'t save settings on the console. Try again.',
     liveStreamingNotEnabled:'Live streaming isn\'t turned on for this channel. Turn it on at youtube.com/features, then sign in again.'
   };
 
+  function clone(o){
+    var c = {}, k;
+    if(o && typeof o === 'object'){
+      for(k in o){ if(Object.prototype.hasOwnProperty.call(o, k)) c[k] = o[k]; }
+    }
+    return c;
+  }
   function form(o){ return Object.keys(o).map(function(k){ return encodeURIComponent(k) + '=' + encodeURIComponent(o[k]); }).join('&'); }
   function postForm(url, o){
     return fetch(url, {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:form(o)})
-      .then(function(r){ return r.json(); });
+      .then(function(r){ return r.json().catch(function(){ return {}; }); });
   }
   function getJSON(url, headers){
     return fetch(url, {headers:headers}).then(function(r){
-      return r.json().then(function(j){
+      return r.json().catch(function(){ return {}; }).then(function(j){
         if(r.ok) return j;
-        var reason = j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason;
+        var reason = j && j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason;
         throw new Error(reason || 'http_' + r.status);
       });
     });
@@ -40,10 +51,13 @@ var OrbisAuth = (function(){
   function twitchAccount(t){
     var h = {'Authorization':'Bearer ' + t.access_token, 'Client-Id':TWITCH_ID};
     return getJSON('https://api.twitch.tv/helix/users', h).then(function(u){
-      var me = u.data[0];
-      return getJSON('https://api.twitch.tv/helix/streams/key?broadcaster_id=' + me.id, h).then(function(k){
-        return {dest:'Twitch', name:'@' + me.login, url:'rtmp://ingest.global-contribute.live-video.net/app/' + k.data[0].stream_key,
-          twitch:{token:t.access_token, refresh:t.refresh_token, id:me.id, login:me.login}};
+      var me = u && Array.isArray(u.data) && u.data[0];
+      if(!me || !me.id || !me.login) return fail('account');
+      return getJSON('https://api.twitch.tv/helix/streams/key?broadcaster_id=' + encodeURIComponent(me.id), h).then(function(k){
+        var item = k && Array.isArray(k.data) && k.data[0];
+        if(!item || !item.stream_key) return fail('no_twitch_key');
+        return {dest:'Twitch', name:'@' + me.login, url:'rtmp://ingest.global-contribute.live-video.net/app/' + item.stream_key,
+          twitch:{token:t.access_token, refresh:t.refresh_token || '', id:me.id, login:me.login}};
       });
     });
   }
@@ -53,12 +67,17 @@ var OrbisAuth = (function(){
   function youtubeAccount(t){
     var h = {'Authorization':'Bearer ' + t.access_token}, api = 'https://www.googleapis.com/youtube/v3/', name;
     return getJSON(api + 'channels?part=snippet&mine=true', h).then(function(c){
-      if(!c.items || !c.items[0]) return fail('no_channel');
-      name = c.items[0].snippet.title;
+      var ch = c && Array.isArray(c.items) && c.items[0];
+      if(!ch || !ch.snippet || !ch.snippet.title) return fail('no_channel');
+      name = ch.snippet.title;
       return getJSON(api + 'liveStreams?part=snippet,cdn&mine=true&maxResults=50', h);
     }).then(function(s){
-      var rtmp = (s.items || []).filter(function(x){ return x.cdn.ingestionType === 'rtmp'; });
-      var pick = rtmp.filter(function(x){ return x.snippet.title === 'Default stream key'; })[0] || rtmp[0];
+      var list = s && Array.isArray(s.items) ? s.items : [];
+      var rtmp = list.filter(function(x){
+        return x && x.cdn && x.cdn.ingestionType === 'rtmp' && x.cdn.ingestionInfo &&
+               x.cdn.ingestionInfo.ingestionAddress && x.cdn.ingestionInfo.streamName;
+      });
+      var pick = rtmp.filter(function(x){ return x.snippet && x.snippet.title === 'Default stream key'; })[0] || rtmp[0];
       if(!pick) return fail('no_key');
       var ing = pick.cdn.ingestionInfo;
       return {dest:'YouTube', name:name, url:ing.ingestionAddress + '/' + ing.streamName, youtube:{name:name}};
@@ -69,9 +88,11 @@ var OrbisAuth = (function(){
   // {dest, name, url, twitch|youtube} when the user approves. cancel() stops polling.
   function signIn(service, show){
     var s = SERVICES[service], stopped = false, timer = null;
+    if(!s) return fail('device');
     var p = postForm(s.device, s.params).then(function(d){
-      if(!d.device_code) return fail('device');
-      show(d.user_code, d.verification_uri || d.verification_url);
+      var verifyUrl = d && (d.verification_uri || d.verification_url);
+      if(!d || !d.device_code || !d.user_code || !verifyUrl) return fail('device');
+      show(d.user_code, verifyUrl);
       var wait = (d.interval || 5) * 1000, until = Date.now() + (d.expires_in || 600) * 1000;
       var params = {client_id:s.params.client_id, device_code:d.device_code, grant_type:GRANT};
       if(s.params.scopes) params.scopes = s.params.scopes;
@@ -81,8 +102,8 @@ var OrbisAuth = (function(){
           if(stopped) return reject(new Error('cancelled'));
           if(Date.now() > until) return reject(new Error('expired'));
           postForm(s.token, params).then(function(t){
-            if(t.access_token) return resolve(t);
-            var e = t.error || t.message;
+            if(t && t.access_token) return resolve(t);
+            var e = t && (t.error || t.message);
             if(e === 'slow_down') wait += 5000;
             if(e === 'authorization_pending' || e === 'slow_down') timer = setTimeout(tick, wait);
             else reject(new Error(e === 'invalid device code' ? 'expired' : e || 'denied'));
@@ -95,38 +116,62 @@ var OrbisAuth = (function(){
     return p;
   }
 
-  // Saves a signed-in account's stream address and settings on the console.
-  function apply(settings, account){
-    return fetch('/rtmp/config?url=' + encodeURIComponent(account.url), {method:'POST'}).then(function(r){ return r.json(); }).then(function(j){
-      if(!j.ok) return fail('rtmp');
-      settings.dest = account.dest;
-      delete settings.twitch; delete settings.youtube;
-      if(account.twitch) settings.twitch = account.twitch;
-      if(account.youtube) settings.youtube = account.youtube;
-      return save(settings);
-    });
+  function save(settings){
+    return fetch('/oc/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(settings)})
+      .then(function(r){ return r.json().catch(function(){ return {ok:false}; }).then(function(j){ if(!r.ok || !j || !j.ok) return fail('settings'); return j; }); });
   }
 
-  function save(settings){ return fetch('/oc/settings?data=' + encodeURIComponent(JSON.stringify(settings)), {method:'POST'}); }
+  // Saves a signed-in account's stream address and settings on the console.
+  function apply(settings, account){
+    return fetch('/rtmp/config', {method:'POST', headers:{'Content-Type':'text/plain'}, body:account.url})
+      .then(function(r){ return r.json().catch(function(){ return {ok:false}; }).then(function(j){ return r.ok && j && j.ok; }); })
+      .then(function(ok){
+        if(!ok) return fail('rtmp');
+        var next = clone(settings);
+        next.dest = account.dest;
+        delete next.twitch; delete next.youtube;
+        if(account.twitch) next.twitch = account.twitch;
+        if(account.youtube) next.youtube = account.youtube;
+        return save(next).then(function(j){
+          settings.dest = next.dest;
+          delete settings.twitch; delete settings.youtube;
+          if(next.twitch) settings.twitch = next.twitch;
+          if(next.youtube) settings.youtube = next.youtube;
+          return j;
+        });
+      });
+  }
 
   // Calls the Twitch API for the signed-in account, refreshing its token once when it has expired.
+  // Re-reads /oc/settings before persisting a refreshed token so another surface's edits are kept.
   // Resolves to the response JSON, or null when the call fails.
   function helix(settings, method, path, body, retried){
-    var a = settings.twitch;
+    var a = settings && settings.twitch;
+    if(!a || !a.token) return Promise.resolve(null);
     var h = {'Authorization':'Bearer ' + a.token, 'Client-Id':TWITCH_ID}; if(body) h['Content-Type'] = 'application/json';
     return fetch('https://api.twitch.tv/helix/' + path, {method:method, headers:h, body: body ? JSON.stringify(body) : undefined}).then(function(r){
       if(r.status === 401 && !retried && a.refresh){
         return postForm(SERVICES.Twitch.token, {client_id:TWITCH_ID, grant_type:'refresh_token', refresh_token:a.refresh}).then(function(t){
-          if(!t.access_token) return null;
-          a.token = t.access_token; a.refresh = t.refresh_token;
-          return save(settings).then(function(){ return helix(settings, method, path, body, true); });
+          if(!t || !t.access_token) return null;
+          a.token = t.access_token;
+          if(t.refresh_token) a.refresh = t.refresh_token;
+          return fetch('/oc/settings', {cache:'no-store'})
+            .then(function(sr){ return sr.ok ? sr.json().catch(function(){ return null; }) : null; }, function(){ return null; })
+            .then(function(latest){
+              if(latest && typeof latest === 'object' && latest.twitch && latest.twitch.id === a.id){
+                latest.twitch.token = a.token;
+                latest.twitch.refresh = a.refresh;
+                return save(latest).catch(function(){});
+              }
+            })
+            .then(function(){ return helix(settings, method, path, body, true); });
         });
       }
-      return r.status === 204 ? {} : r.ok ? r.json() : null;
+      return r.status === 204 ? {} : r.ok ? r.json().catch(function(){ return null; }) : null;
     }).catch(function(){ return null; });
   }
 
   function message(err){ return MESSAGES[err && err.message] || 'Couldn\'t sign in. Try again.'; }
 
-  return {signIn:signIn, apply:apply, helix:helix, message:message};
+  return {signIn:signIn, apply:apply, save:save, helix:helix, message:message};
 })();

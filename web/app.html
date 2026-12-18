@@ -106,18 +106,37 @@ html,body{margin:0;height:100%;overflow:hidden;background:#08090A;color:#F7F8F8;
 
   function clock(s){ s = s|0; var m = Math.floor(s%3600/60), x = s%60; return Math.floor(s/3600) + ':' + (m < 10 ? '0' : '') + m + ':' + (x < 10 ? '0' : '') + x; }
   function getJSON(p){ return fetch(p, {cache:'no-store'}).then(function(r){ return r.json(); }); }
-  function post(p){ return fetch(p, {method:'POST'}).then(function(r){ return r.json(); }).catch(function(){ return {ok:false}; }); }
+  function post(p, body){
+    var opts = {method:'POST'};
+    if(body !== undefined){ opts.headers = {'Content-Type':'text/plain'}; opts.body = body; }
+    return fetch(p, opts).then(function(r){
+      return r.json().catch(function(){ return {ok:false}; }).then(function(j){ return r.ok ? j : {ok:false, error:j.error, message:j.message}; });
+    }).catch(function(){ return {ok:false}; });
+  }
+  function startError(j){
+    if(j && j.error === 'standby') return 'Paused while Remote Play is connected.';
+    if(j && j.error === 'active') return 'Already live.';
+    return 'Couldn\'t start the broadcast. Check your network and stream key.';
+  }
   function note(t){ $('note').textContent = t; clearTimeout(noteTimer); noteTimer = setTimeout(function(){ $('note').textContent = ''; }, 4500); }
   function twitch(){ return settings.twitch && settings.twitch.id ? settings.twitch : null; }
-  function saveSettings(){ return post('/oc/settings?data=' + encodeURIComponent(JSON.stringify(settings))); }
   function helix(method, path, body){ return settings.twitch ? OrbisAuth.helix(settings, method, path, body) : Promise.resolve(null); }
 
-  function setDest(name){ settings.dest = name; delete settings.twitch; delete settings.youtube; return saveSettings(); }
+  function setDest(name){
+    var next = {}, k;
+    for(k in settings){ if(Object.prototype.hasOwnProperty.call(settings, k)) next[k] = settings[k]; }
+    next.dest = name; delete next.twitch; delete next.youtube;
+    return OrbisAuth.save(next).then(function(){ settings = next; return true; }, function(){ return false; });
+  }
+
+  function refreshRecordings(){
+    return getJSON('/recordings').then(function(l){ recordings = Array.isArray(l) ? l : []; draw(); }).catch(function(){});
+  }
 
   function keyItem(name, label){
     var set = settings.dest === name && !settings.twitch && !settings.youtube;
     return {l:label || name, s: set ? 'Selected · key saved on console' : 'Enter your ' + name + ' stream key', v: set ? 'Selected' : '', input:'password', placeholder:name + ' stream key',
-      submit:function(v){ return post('/rtmp/config?url=' + encodeURIComponent(PRESETS[name] + v)).then(function(j){ if(!j.ok){ note('That key wasn\'t accepted.'); return; } return setDest(name).then(function(){ note(name + ' key saved on the console.'); }); }); }};
+      submit:function(v){ return post('/rtmp/config', PRESETS[name] + v).then(function(j){ if(!j.ok){ note('That key wasn\'t accepted.'); return; } return setDest(name).then(function(ok){ note(ok ? name + ' key saved on the console.' : 'Couldn\'t save settings on the console.'); }); }); }};
   }
 
   function signInItem(name){
@@ -144,20 +163,21 @@ html,body{margin:0;height:100%;overflow:hidden;background:#08090A;color:#F7F8F8;
   function items(){
     var s = status, live = s.connected, tw = twitch(), locked = s.active || rec.recording;
     var total = (s.frames_sent || 0) + (s.frames_dropped || 0);
+    var liveDest = s.live_service || s.live_host || settings.dest || 'your server';
     return [
-      [ {l: s.active ? 'End broadcast' : 'Go live', s: s.active ? (live ? 'Live on ' + (settings.dest || 'your server') + ' for ' + clock(s.uptime_s) : 'Connecting…') : s.standby ? 'Paused while Remote Play is connected' : s.configured ? 'Streams to ' + (settings.dest || 'your RTMP server') : 'Choose a destination first', off: !s.active && (!s.configured || s.standby), run:function(){ return (s.active ? post('/rtmp/stop') : post('/rtmp/start')).then(function(j){ if(!s.active && !j.ok) note('Couldn\'t go live. Check the stream key.'); }); }},
+      [ {l: s.active ? 'End broadcast' : 'Go live', s: s.active ? (live ? 'Live on ' + liveDest + ' for ' + clock(s.uptime_s) : 'Connecting…') : s.standby ? 'Paused while Remote Play is connected' : s.configured ? 'Streams to ' + (settings.dest || 'your RTMP server') : 'Choose a destination first', off: !s.active && (!s.configured || s.standby), run:function(){ return (s.active ? post('/rtmp/stop') : post('/rtmp/start')).then(function(j){ if(!s.active && !j.ok) note(startError(j)); }); }},
         {l:'Health', s: live ? (s.kbps / 1000).toFixed(1) + ' Mbps upload · ' + (s.frames_dropped || 0) + ' dropped frames' + (total ? ' (' + (100 * s.frames_dropped / total).toFixed(2) + '%)' : '') : (cfg.height ? cfg.height + 'p' + Math.round(cfg.fps || 60) + ' capture ready' : 'Waiting for capture')},
         {l:'Reconnect automatically', s:'Retries when the network drops', v: s.reconnects ? s.reconnects + ' so far' : 'On'} ],
       [ signInItem('Twitch'), signInItem('YouTube'), keyItem('Bilibili'),
         {l:'Custom RTMP', s:'Enter a full rtmp:// address with the key', v: settings.dest === 'Custom RTMP' ? 'Selected' : '', input:'text', placeholder:'rtmp://server/app/key',
-          submit:function(v){ return post('/rtmp/config?url=' + encodeURIComponent(v)).then(function(j){ if(!j.ok){ note('That RTMP address isn\'t valid.'); return; } return setDest('Custom RTMP').then(function(){ note('Custom RTMP address saved on the console.'); }); }); }},
+          submit:function(v){ return post('/rtmp/config', v).then(function(j){ if(!j.ok){ note('That RTMP address isn\'t valid.'); return; } return setDest('Custom RTMP').then(function(ok){ note(ok ? 'Custom RTMP address saved on the console.' : 'Couldn\'t save settings on the console.'); }); }); }},
         keyItem('Twitch', 'Twitch stream key'), keyItem('YouTube', 'YouTube stream key') ],
-      tw ? [ {l:'Title', s:'Shown on your Twitch channel', input:'text', value:settings.title || '', placeholder:'Stream title', submit:function(v){ settings.title = v; return helix('PATCH', 'channels?broadcaster_id=' + tw.id, {title:v}).then(function(r){ note(r ? 'Title updated.' : 'Couldn\'t update Twitch.'); }); }},
-             {l:'Category', s:'Search by game name', input:'text', value:settings.game || '', placeholder:'Game', submit:function(v){ return helix('GET', 'search/categories?first=1&query=' + encodeURIComponent(v)).then(function(r){ if(!r || !r.data || !r.data[0]){ note('No category matches "' + v + '".'); return; } settings.game = r.data[0].name; return helix('PATCH', 'channels?broadcaster_id=' + tw.id, {game_id:r.data[0].id}).then(function(){ note('Category set to ' + r.data[0].name + '.'); }); }); }},
+      tw ? [ {l:'Title', s:'Shown on your Twitch channel', input:'text', value:settings.title || '', placeholder:'Stream title', submit:function(v){ return helix('PATCH', 'channels?broadcaster_id=' + tw.id, {title:v}).then(function(r){ if(r){ settings.title = v; note('Title updated.'); } else note('Couldn\'t update Twitch.'); }); }},
+             {l:'Category', s:'Search by game name', input:'text', value:settings.game || '', placeholder:'Game', submit:function(v){ return helix('GET', 'search/categories?first=1&query=' + encodeURIComponent(v)).then(function(r){ if(!r || !r.data || !r.data[0]){ note('No category matches "' + v + '".'); return; } var picked = r.data[0]; return helix('PATCH', 'channels?broadcaster_id=' + tw.id, {game_id:picked.id}).then(function(res){ if(!res){ note('Couldn\'t update Twitch.'); return; } settings.game = picked.name; note('Category set to ' + picked.name + '.'); }); }); }},
              {l:'Clip last 30 s', s: live ? 'Saves a clip on Twitch' : 'Available while live', off:!live, run:function(){ return helix('POST', 'clips?broadcaster_id=' + tw.id).then(function(c){ note(c && c.data ? 'Clip saved on Twitch.' : 'Couldn\'t create a clip.'); }); }} ]
          : [ {l:'Sign in with Twitch', s:'Edit the title and category and save clips', run:function(){ startSignIn('Twitch'); return Promise.resolve(); }} ],
-      [ {l:'Record on console', s: rec.recording ? 'Recording · ' + clock(rec.recording_seconds) : 'Saves MP4 files on the console', v: rec.recording ? 'On' : 'Off', run:function(){ return post(rec.recording ? '/record/stop' : '/record/start'); }},
-        {l:'Resolution', s: locked ? 'Locked while ' + (s.active ? 'live' : 'recording') : 'Select to switch', v: cfg.height ? cfg.height + 'p' : '—', off: locked || !(cfg.resolutions || []).length, run:function(){ var l = cfg.resolutions, n = l[(l.indexOf(cfg.height) + 1) % l.length]; return post('/capture/profile?height=' + n).then(function(){ return getJSON('/config.json'); }).then(function(c){ cfg = c; note('Resolution set to ' + n + 'p.'); }); }},
+      [ {l:'Record on console', s: rec.recording ? 'Recording · ' + clock(rec.recording_seconds) : 'Saves MP4 files on the console', v: rec.recording ? 'On' : 'Off', run:function(){ var stopping = !!rec.recording; return post(stopping ? '/record/stop' : '/record/start').then(function(){ if(stopping) return refreshRecordings(); }); }},
+        {l:'Resolution', s: locked ? 'Locked while ' + (s.active ? 'live' : 'recording') : 'Select to switch', v: cfg.height ? cfg.height + 'p' : '—', off: locked || !(cfg.resolutions || []).length, run:function(){ var l = cfg.resolutions, n = l[(l.indexOf(cfg.height) + 1) % l.length]; return fetch('/capture/profile?height=' + n, {method:'POST'}).then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if(!r.ok){ note(j.message || 'Couldn\'t change resolution.'); return; } return getJSON('/config.json').then(function(c){ cfg = c; if(c.profile_error) note('Couldn\'t switch to ' + n + 'p. Staying at ' + c.height + 'p.'); else if(c.profile_changing) note('Switching to ' + (c.requested_height || n) + 'p…'); else note('Resolution set to ' + c.height + 'p.'); }); }); }); }},
         {l:'Recordings', s: recordings.length ? recordings.length + ' on console · ' + (recordings.reduce(function(a, r){ return a + r.bytes; }, 0) / 1073741824).toFixed(1) + ' GB' : 'None yet', v:'Manage in Web Studio'} ],
       [ {l:'Quick menu', s:'Hold L1 + R1 + Touchpad in a game'}, {l:'Go live or end', s:'Hold L1 + R1 + L3 in a game'} ],
       [ {l:'Web Studio', s:'Open http://<PS4 IP>:7520 on a phone or laptop on the same network'}, {l:'Find the PS4 IP', s:'Settings › Network › View Connection Status'}, {l:'Game audio', s: status.audio_sent ? 'Connected' : 'Starts with the first game you open', v:''} ]
@@ -194,7 +214,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#08090A;color:#F7F8F8;
         // The PS4 browser opens its keyboard only when a click lands on the input, and ○ clicks
         // wherever the pointer is, so the real input covers the screen and the row shows a copy.
         // While typing, the keyboard covers the row, so the field is copied above it.
-        var f = el('span'), pf = el('span'), pv = $('preview'), inp = el('input', 'catch'), sent = '';
+        var f = el('span'), pf = el('span'), pv = $('preview'), inp = el('input', 'catch'), sent = (it.value || '').trim();
         inp.id = 'catch'; inp.type = it.input; inp.value = it.value || ''; inp.autocomplete = 'off';
         pv.innerHTML = ''; pv.appendChild(el('span', 'l', it.placeholder)); pv.appendChild(pf);
         var mirror = function(){ var v = inp.value; [f, pf].forEach(function(x){ x.className = 'field' + (v ? '' : ' empty'); x.textContent = !v ? it.placeholder : inp.type === 'password' ? new Array(v.length + 1).join('•') : v; }); };
@@ -225,7 +245,19 @@ html,body{margin:0;height:100%;overflow:hidden;background:#08090A;color:#F7F8F8;
   }
 
   function refresh(){
-    return Promise.all([getJSON('/rtmp/status'), getJSON('/status.json').catch(function(){ return {}; })]).then(function(r){ status = r[0]; rec = r[1]; draw(); }).catch(function(){ $('state').textContent = 'OrbisCast isn\'t running'; });
+    var wasRec = !!rec.recording, wasChanging = !!cfg.profile_changing;
+    return Promise.all([getJSON('/rtmp/status'), getJSON('/status.json').catch(function(){ return {}; })]).then(function(r){
+      status = r[0]; rec = r[1];
+      if(wasRec && !rec.recording) refreshRecordings();
+      if(wasChanging){
+        getJSON('/config.json').then(function(c){
+          cfg = c;
+          if(!c.profile_changing) note(c.profile_error ? 'Couldn\'t switch resolution. Staying at ' + c.height + 'p.' : 'Resolution set to ' + c.height + 'p.');
+          draw();
+        }).catch(function(){});
+      }
+      draw();
+    }).catch(function(){ $('state').textContent = 'OrbisCast isn\'t running'; });
   }
 
   document.addEventListener('keydown', function(e){
@@ -242,10 +274,16 @@ html,body{margin:0;height:100%;overflow:hidden;background:#08090A;color:#F7F8F8;
   // highlighted row wherever the pointer is.
   document.addEventListener('click', function(e){ if(!signing && e.target.id !== 'catch') activate(); });
 
-  Promise.all([getJSON('/oc/settings').catch(function(){ return {}; }), getJSON('/config.json').catch(function(){ return {}; }), getJSON('/recordings').catch(function(){ return []; })]).then(function(r){
-    settings = r[0]; cfg = r[1]; recordings = r[2];
+  Promise.all([
+    getJSON('/oc/settings').catch(function(){ return {}; }),
+    getJSON('/config.json').catch(function(){ return {}; }),
+    getJSON('/recordings').catch(function(){ return []; }),
+    getJSON('/rtmp/status').catch(function(){ return {}; }),
+    getJSON('/status.json').catch(function(){ return {}; })
+  ]).then(function(r){
+    settings = r[0]; cfg = r[1]; recordings = Array.isArray(r[2]) ? r[2] : []; status = r[3]; rec = r[4];
     if(!status.configured && !settings.dest) cat = 1;
-    return refresh();
+    draw();
   });
   setInterval(refresh, 2000);
 })();
