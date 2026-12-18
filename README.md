@@ -41,8 +41,9 @@ PS5 support is experimental.
 | Console / Firmware | Status | Verified Notes |
 | --- | --- | --- |
 | **PS4 FW 9.00** (`0x09008031`) | **Hardware Verified** | 1280×720 @ 59.9 fps sustained (8h 50m / 1.9M frames), live RTMP push verified with `ffmpeg`/`ffprobe` & Twitch ingest, Remote Play auto-standby |
-| **PS4 FW 6.72 / 11.00 / 14.00 / 14.02** | **Untested on OrbisCast** (upstream `PBS-Payload` verified) | Runtime kernel-layout discovery + exported `libSceAvcap` read path; 14.00/14.02 require a build linked with `ps4-payload-dev/sdk` post-v0.9 (`v01.00` shipped with SDK v0.9, which stops at 13.50) |
-| **PS4 FW 7.00–13.52 / 14.04** | **Experimental (Untested)** | Same runtime `kern_ptrace` / `ACMGR` layout discovery as 9.00–14.02; 13.52–14.04 require a build linked with `ps4-payload-dev/sdk` post-v0.9 (`ec40489` or newer) |
+| **PS4 FW 13.52** | **Startup Verified (`v01.02+`)** | Daemon startup confirmed on hardware (`v01.02+` linked with `ps4-payload-dev/sdk` `ec40489`); full RTMP stream and game-audio soak test pending |
+| **PS4 FW 6.72 / 11.00 / 14.00 / 14.02** | **Untested on OrbisCast** (upstream `PBS-Payload` verified) | Runtime kernel-layout discovery + exported `libSceAvcap` read path; 14.00/14.02 require `v01.01+` (`v01.00` shipped with SDK v0.9, which stops at 13.50) |
+| **PS4 FW 7.00–13.50 / 14.04** | **Experimental (Untested)** | Same runtime `kern_ptrace` / `ACMGR` layout discovery as 9.00–14.02; 14.04 requires `v01.01+` (`ps4-payload-dev/sdk` `ec40489` or newer) |
 | **PS5** (`orbiscast-ps5.elf`) | **Experimental (Not hardware-tested)** | Built with `ps5-payload-sdk` (`prospero-clang`) + `Avcap2` native video & `pcm_f32le` audio -> on-console `vo-aacenc` AAC-LC + RTMP + Web Studio; ELF headers, symbols, and unit tests verified, awaiting community PS5 hardware reports |
 
 ---
@@ -92,7 +93,7 @@ Open `http://<PS4_IP>:7520/` on a phone or laptop, or use the app home on the TV
 The same controls are available over HTTP:
 
 ```sh
-curl -X POST "http://<PS4_IP>:7520/rtmp/config?url=rtmp://live.twitch.tv/app/<STREAM_KEY>"
+curl -X POST --data-raw "rtmp://live.twitch.tv/app/<STREAM_KEY>" "http://<PS4_IP>:7520/rtmp/config"
 curl -X POST "http://<PS4_IP>:7520/rtmp/start"
 curl "http://<PS4_IP>:7520/rtmp/status"
 curl -X POST "http://<PS4_IP>:7520/rtmp/stop"
