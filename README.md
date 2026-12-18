@@ -32,7 +32,7 @@ PS5 support is experimental.
 - 48 kHz stereo game audio from a GoldHEN plugin that hooks `sceAudioOutOutput`, encoded to 128 kbps AAC-LC on the console (`vo-aacenc`).
 - FLV over RTMP on its own non-blocking thread, with exponential-backoff reconnect.
 - Stream keys and the Twitch sign-in are stored on the console with mode `0600`. YouTube sign-in only reads the stream key and keeps no token.
-- Native PS4 notifications for ready, live, reconnecting, ended and Remote Play standby.
+- Native PS4 notifications for ready, startup errors, live, reconnecting, ended and Remote Play standby.
 
 ---
 
@@ -41,7 +41,8 @@ PS5 support is experimental.
 | Console / Firmware | Status | Verified Notes |
 | --- | --- | --- |
 | **PS4 FW 9.00** (`0x09008031`) | **Hardware Verified** | 1280×720 @ 59.9 fps sustained (8h 50m / 1.9M frames), live RTMP push verified with `ffmpeg`/`ffprobe` & Twitch ingest, Remote Play auto-standby |
-| **PS4 FW 6.72 / 11.00 / 14.00 / 14.02** | Supported (upstream `PBS-Payload` backend) | Runtime kernel layout discovery + exported `libSceAvcap` read path |
+| **PS4 FW 6.72 / 11.00 / 14.00 / 14.02** | **Untested on OrbisCast** (upstream `PBS-Payload` verified) | Runtime kernel-layout discovery + exported `libSceAvcap` read path; 14.00/14.02 require a build linked with `ps4-payload-dev/sdk` post-v0.9 (`v01.00` shipped with SDK v0.9, which stops at 13.50) |
+| **PS4 FW 7.00–13.52 / 14.04** | **Experimental (Untested)** | Same runtime `kern_ptrace` / `ACMGR` layout discovery as 9.00–14.02; 13.52–14.04 require a build linked with `ps4-payload-dev/sdk` post-v0.9 (`ec40489` or newer) |
 | **PS5** (`orbiscast-ps5.elf`) | **Experimental (Not hardware-tested)** | Built with `ps5-payload-sdk` (`prospero-clang`) + `Avcap2` native video & `pcm_f32le` audio -> on-console `vo-aacenc` AAC-LC + RTMP + Web Studio; ELF headers, symbols, and unit tests verified, awaiting community PS5 hardware reports |
 
 ---
@@ -59,6 +60,13 @@ If OrbisCast says it couldn't start, turn on **BinLoader Server** in GoldHEN Set
 ### Option 2: PS4 Direct Payload (for development)
 
 Push `orbiscast-daemon.elf` directly to `<PS4_IP>:9090` with `socat`/`nc`, then open `http://<PS4_IP>:7520/` from any browser on your LAN.
+
+**Troubleshooting direct payload startup:**
+
+- Direct BinLoader pushes do not print output on your PC; watch the PS4 screen for an OrbisCast ready or error notification.
+- If port `7520` is already in use, the daemon binds the first free port in `7521`–`7529`, shows the actual port in the ready notification, and logs `Port 7520 busy, serving on <PORT>`.
+- Console logs are written to `/data/pbs/ps4/problems.txt` (read the trailing `SUMMARY` line first) and `/data/pbs/ps4/capture.txt`, both readable over GoldHEN FTP.
+- If no notification appears and `/data/pbs/ps4/` is never created, the payload exited during `ps4-payload-sdk` startup before `main()` (for example, `v01.00` was linked against SDK v0.9 which does not include offsets above 13.50) or BinLoader was not listening on port `9090`. Avoid port-scanning `9090` before sending (see [Known Limitations](#known-limitations)).
 
 ### Option 3: PS5 Direct Payload (Experimental — ELF Loader `9021`)
 
@@ -114,7 +122,7 @@ mise run gate
 ### PS4 Release Artifacts (`.elf`, `.prx`, `.pkg`)
 
 Requires a Linux/Docker builder with:
-- [`ps4-payload-dev/sdk`](https://github.com/ps4-payload-dev/sdk) (`PS4_PAYLOAD_SDK`)
+- [`ps4-payload-dev/sdk`](https://github.com/ps4-payload-dev/sdk) (`PS4_PAYLOAD_SDK`, built from `master` commit `ec40489` or newer for PS4 13.52–14.04 offsets; release `v0.9` stops at 13.50)
 - [`OpenOrbis-PS4-Toolchain`](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) (`OO_PS4_TOOLCHAIN`)
 - [`GoldHEN_Plugins_SDK`](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) (`GOLDHEN_SDK`)
 - [`vo-aacenc`](https://github.com/mstorsjo/vo-aacenc) cross-compiled with `orbis-clang`
