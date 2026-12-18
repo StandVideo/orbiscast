@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <orbis/CommonDialog.h>
@@ -127,29 +128,59 @@ static void register_goldhen_plugin(void) {
 #define OC_HTTP_PORT_BASE 7520
 #define OC_HTTP_PORT_SCAN 10
 
-static int port_open_local(uint16_t port) {
+#ifndef ORBISCAST_VERSION
+#define ORBISCAST_VERSION "dev"
+#endif
+
+static int probe_daemon_port(uint16_t port, int *version_match) {
+  if (version_match) *version_match = 1;
   int fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return 0;
+  struct timeval tv = {.tv_sec = 1, .tv_usec = 0};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
   struct sockaddr_in a;
   memset(&a, 0, sizeof(a));
   a.sin_family = AF_INET;
   a.sin_port = htons(port);
   inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
-  int ok = (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0);
+  if (connect(fd, (struct sockaddr *)&a, sizeof(a)) != 0) {
+    close(fd);
+    return 0;
+  }
+  static const char req[] = "GET /rtmp/status HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
+  (void)send(fd, req, sizeof(req) - 1, 0);
+  char resp[1024];
+  size_t got = 0;
+  while (got + 1 < sizeof(resp)) {
+    ssize_t n = recv(fd, resp + got, sizeof(resp) - 1 - got, 0);
+    if (n <= 0) break;
+    got += (size_t)n;
+  }
+  resp[got] = '\0';
   close(fd);
-  return ok;
+  if (strstr(resp, "\"active\":") == NULL) {
+    return 0;
+  }
+  if (version_match) {
+    char needle[64];
+    snprintf(needle, sizeof(needle), "\"version\":\"%s\"", ORBISCAST_VERSION);
+    *version_match = (strstr(resp, needle) != NULL);
+  }
+  return 1;
 }
 
-static uint16_t find_daemon_port(void) {
+static uint16_t find_daemon_port(int *version_match) {
   for (uint16_t p = OC_HTTP_PORT_BASE; p < OC_HTTP_PORT_BASE + OC_HTTP_PORT_SCAN; p++) {
-    if (port_open_local(p)) return p;
+    if (probe_daemon_port(p, version_match)) return p;
   }
   return 0;
 }
 
-static int launch_daemon_via_binloader(const char *elf_path, int *binloader_ok) {
+static int launch_daemon_via_binloader(const char *elf_path, int *binloader_ok, int *version_match) {
   *binloader_ok = 1;
-  uint16_t existing = find_daemon_port();
+  *version_match = 1;
+  uint16_t existing = find_daemon_port(version_match);
   if (existing) {
     return (int)existing;
   }
@@ -183,7 +214,7 @@ static int launch_daemon_via_binloader(const char *elf_path, int *binloader_ok) 
   close(in);
   if (!*binloader_ok) return 0;
   for (int i = 0; i < 20; i++) {
-    uint16_t port = find_daemon_port();
+    uint16_t port = find_daemon_port(version_match);
     if (port) return (int)port;
     usleep(250000);
   }
@@ -214,6 +245,17 @@ static int read_problem_summary(int had_before, time_t mtime_before, char *out, 
   if (!last[0]) return 0;
   snprintf(out, cap, "%s", last);
   return 1;
+}
+
+static void send_launcher_notify(const char *text) {
+  OrbisNotificationRequest req;
+  memset(&req, 0, sizeof(req));
+  req.type = NotificationRequest;
+  req.useIconImageUri = 1;
+  req.targetId = -1;
+  snprintf(req.message, sizeof(req.message), "%s", text);
+  snprintf(req.iconUri, sizeof(req.iconUri), "cxml://psnotification/tex_icon_system");
+  (void)sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
 
 static void show_notice(int32_t user_id, const char *text) {
@@ -259,11 +301,16 @@ int main(void) {
   struct stat prob_before;
   int had_prob_before = (stat("/data/pbs/ps4/problems.txt", &prob_before) == 0);
   int binloader_ok = 0;
-  int daemon_port = launch_daemon_via_binloader("/data/orbiscast/orbiscast-daemon.elf", &binloader_ok);
+  int version_match = 1;
+  int daemon_port = launch_daemon_via_binloader("/data/orbiscast/orbiscast-daemon.elf", &binloader_ok, &version_match);
+  if (daemon_port && !version_match) {
+    send_launcher_notify("OrbisCast v" ORBISCAST_VERSION " installed. Reboot once to load the updated daemon.");
+  }
 
   int32_t user_id = 0;
   sceUserServiceGetInitialUser(&user_id);
   if (video_init() < 0) {
+    send_launcher_notify("OrbisCast couldn't open the TV display. Open Web Studio on port 7520 or reopen OrbisCast.");
     sceSystemServiceLoadExec("exit", NULL);
     return 0;
   }

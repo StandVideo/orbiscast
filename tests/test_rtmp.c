@@ -236,6 +236,15 @@ static void test_rtmp_bridge_standby_and_av(void) {
     usleep(25000);
   }
   assert(strstr(status_buf, "\"connected\":true") != NULL);
+  assert(strstr(status_buf, "\"version\":\"") != NULL);
+  assert(strstr(status_buf, "\"live_host\":\"127.0.0.1\"") != NULL);
+  assert(strstr(status_buf, "\"live_service\":\"Custom RTMP\"") != NULL);
+
+  /* Saving a different destination while live must not alter the active broadcast label. */
+  assert(ps4_rtmp_bridge_set_config("rtmp://a.rtmp.youtube.com/live2/next_key") == 0);
+  ps4_rtmp_bridge_status_json(status_buf, sizeof(status_buf));
+  assert(strstr(status_buf, "\"live_host\":\"127.0.0.1\"") != NULL);
+  assert(strstr(status_buf, "\"live_service\":\"Custom RTMP\"") != NULL);
 
   uint8_t idr[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21};
   uint8_t aac[32];
@@ -261,6 +270,9 @@ static void test_rtmp_bridge_standby_and_av(void) {
   assert(strstr(status_buf, "\"audio_sent\":1") != NULL);
 
   ps4_rtmp_bridge_stop();
+  ps4_rtmp_bridge_status_json(status_buf, sizeof(status_buf));
+  assert(strstr(status_buf, "\"live_host\":\"\"") != NULL);
+  assert(strstr(status_buf, "\"live_service\":\"\"") != NULL);
   pthread_join(th, NULL);
   close(sfd);
 }

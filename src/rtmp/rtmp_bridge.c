@@ -659,14 +659,62 @@ int ps4_rtmp_bridge_is_active(void) {
   return v;
 }
 
+static const char *infer_live_service(const char *host) {
+  if (!host || !host[0]) {
+    return "";
+  }
+  if (strstr(host, "twitch.tv") || strstr(host, "live-video.net")) {
+    return "Twitch";
+  }
+  if (strstr(host, "youtube.com")) {
+    return "YouTube";
+  }
+  if (strstr(host, "bilivideo.com") || strstr(host, "bilibili.com")) {
+    return "Bilibili";
+  }
+  return "Custom RTMP";
+}
+
+static void json_escape_field(const char *src, char *dst, size_t cap) {
+  size_t o = 0;
+  for (size_t i = 0; src && src[i] && o + 2 < cap; i++) {
+    unsigned char ch = (unsigned char)src[i];
+    if (ch < 0x20u) {
+      continue;
+    }
+    if (ch == '"' || ch == '\\') {
+      if (o + 3 >= cap) {
+        break;
+      }
+      dst[o++] = '\\';
+    }
+    dst[o++] = (char)ch;
+  }
+  dst[o] = '\0';
+}
+
+#ifndef ORBISCAST_VERSION
+#define ORBISCAST_VERSION "dev"
+#endif
+
 size_t ps4_rtmp_bridge_status_json(char *out, size_t cap) {
   pthread_mutex_lock(&bridge.lock);
   load_saved_config_locked();
   uint64_t uptime_s = (bridge.connected && bridge.started_ms > 0) ? (mono_ms() - bridge.started_ms) / 1000u : 0;
   uint64_t kbps = uptime_s > 0 ? (bridge.bytes_sent * 8u) / (uptime_s * 1000u) : 0;
+  char live_host[192] = {0};
+  const char *live_service = "";
+  if (bridge.active && bridge.url[0]) {
+    ps4_rtmp_url_t parsed;
+    if (ps4_rtmp_parse_url(bridge.url, &parsed) == 0) {
+      json_escape_field(parsed.host, live_host, sizeof(live_host));
+      live_service = infer_live_service(parsed.host);
+    }
+  }
   int n = snprintf(out,
                    cap,
                    "{\"active\":%s,\"connected\":%s,\"configured\":%s,\"standby\":%s,"
+                   "\"version\":\"%s\",\"live_host\":\"%s\",\"live_service\":\"%s\","
                    "\"uptime_s\":%llu,\"kbps\":%llu,\"reconnects\":%u,"
                    "\"frames_sent\":%llu,\"audio_sent\":%llu,"
                    "\"frames_dropped\":%llu,\"bytes_sent\":%llu,\"last_error\":%d}",
@@ -674,6 +722,9 @@ size_t ps4_rtmp_bridge_status_json(char *out, size_t cap) {
                    bridge.connected ? "true" : "false",
                    bridge.saved_url[0] != '\0' ? "true" : "false",
                    bridge.standby ? "true" : "false",
+                   ORBISCAST_VERSION,
+                   live_host,
+                   live_service,
                    (unsigned long long)uptime_s,
                    (unsigned long long)kbps,
                    (unsigned)bridge.reconnects,

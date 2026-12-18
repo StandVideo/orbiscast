@@ -31,6 +31,7 @@ cp -R "$PBS_SRC/payload" "$TMP_STAGE/payload"
 cp -R "$PBS_SRC/tools" "$TMP_STAGE/tools"
 printf '%s\n' "$VERSION" > "$TMP_STAGE/VERSION"
 mkdir -p "$TMP_STAGE/payload/src/ps4_stream" "$TMP_STAGE/plugin" "$TMP_STAGE/launcher" "$TMP_STAGE/assets"
+cp "$ROOT"/src/stream_target.h "$ROOT"/src/stream_target.c "$TMP_STAGE/payload/src/ps4_stream/"
 cp "$ROOT"/src/rtmp/*.h "$ROOT"/src/rtmp/*.c "$TMP_STAGE/payload/src/ps4_stream/"
 cp "$ROOT"/src/audio/*.h "$ROOT"/src/audio/*.c "$TMP_STAGE/payload/src/ps4_stream/"
 sed -i.bak 's|\.\./rtmp/rtmp_bridge\.h|rtmp_bridge.h|g' "$TMP_STAGE/payload/src/ps4_stream/aac_udp.c" && rm -f "$TMP_STAGE/payload/src/ps4_stream/aac_udp.c.bak"
@@ -51,13 +52,14 @@ python3 - "$TMP_STAGE/payload/src/common/http/server.c" \
           "$ROOT/web/overlay.html" \
           "$ROOT/web/app.html" \
           "$ROOT/web/oauth.js" \
-          "$TMP_STAGE/payload/src/ps4_stream/orbiscast_pages.h" << 'PY'
+          "$TMP_STAGE/payload/src/ps4_stream/orbiscast_pages.h" \
+          "$VERSION" << 'PY'
 import os
 import re
 import sys
 import urllib.parse
 
-srv_path, bld_path, kw_path, layout_path, rem_h_path, rem_c_path, html_path, panel_path, main_path, favicon_path, overlay_path, app_path, oauth_path, pages_path = sys.argv[1:15]
+srv_path, bld_path, kw_path, layout_path, rem_h_path, rem_c_path, html_path, panel_path, main_path, favicon_path, overlay_path, app_path, oauth_path, pages_path, app_version = sys.argv[1:16]
 
 # 1. Inject OrbisCast RTMP panel into embedded Web UI
 html = open(html_path, "r", encoding="utf-8").read()
@@ -213,6 +215,7 @@ srv = open(srv_path, "r", encoding="utf-8").read()
 inc_anchor = '#include "common/http/recording_storage.h"'
 assert inc_anchor in srv
 url_dec_helper = """
+#include "ps4_stream/stream_target.h"
 #include "ps4_stream/rtmp_bridge.h"
 #include "ps4_stream/aac_udp.h"
 #include "ps4_stream/orbiscast_pages.h"
@@ -232,6 +235,73 @@ static size_t oc_urldecode(const char *src, char *dst, size_t cap) {
   }
   dst[di] = '\\0';
   return di;
+}
+static int oc_read_post_body(int fd, const char *request, size_t used,
+                             char *out, size_t cap, size_t *out_len) {
+  const char *headers_end = strstr(request, "\\r\\n\\r\\n");
+  if (!headers_end || cap == 0) return -1;
+  size_t content_len = 0;
+  int has_len = 0;
+  const char *line = strstr(request, "\\r\\n");
+  while (line && line + 2 < headers_end) {
+    line += 2;
+    const char *end = strstr(line, "\\r\\n");
+    if (!end || end > headers_end) return -1;
+    if (!strncasecmp(line, "Transfer-Encoding:", 18)) return -1;
+    if (!strncasecmp(line, "Content-Length:", 15)) {
+      if (has_len) return -1;
+      const char *v = line + 15;
+      while (v < end && (*v == ' ' || *v == '\\t')) v++;
+      const char *ve = end;
+      while (ve > v && (ve[-1] == ' ' || ve[-1] == '\\t')) ve--;
+      if (v >= ve || *v < '0' || *v > '9') return -1;
+      size_t val = 0;
+      for (const char *p = v; p < ve; p++) {
+        if (*p < '0' || *p > '9') return -1;
+        if (val > (cap - 1) / 10) return -1;
+        val = val * 10 + (size_t)(*p - '0');
+        if (val >= cap) return -1;
+      }
+      content_len = val;
+      has_len = 1;
+    }
+    line = end;
+  }
+  if (!has_len) {
+    out[0] = '\\0';
+    if (out_len) *out_len = 0;
+    return 1;
+  }
+  const char *body_start = headers_end + 4;
+  size_t hdr_bytes = (size_t)(body_start - request);
+  size_t have = used > hdr_bytes ? used - hdr_bytes : 0;
+  if (have > content_len) have = content_len;
+  if (have > 0) memcpy(out, body_start, have);
+  while (have < content_len) {
+    ssize_t got = recv(fd, out + have, content_len - have, 0);
+    if (got <= 0) return -1;
+    have += (size_t)got;
+  }
+  out[content_len] = '\\0';
+  if (out_len) *out_len = content_len;
+  return 0;
+}
+static int oc_parse_url_payload(const char *raw, size_t len, char *out, size_t cap) {
+  while (len > 0 && (raw[len - 1] == '\\r' || raw[len - 1] == '\\n' || raw[len - 1] == ' ' || raw[len - 1] == '\\t')) len--;
+  while (len > 0 && (*raw == ' ' || *raw == '\\t')) { raw++; len--; }
+  if (len == 0) { out[0] = '\\0'; return 0; }
+  if (len >= 4 && !strncmp(raw, "url=", 4)) {
+    char tmp[512];
+    if (len - 4 >= sizeof tmp) return -1;
+    memcpy(tmp, raw + 4, len - 4);
+    tmp[len - 4] = '\\0';
+    oc_urldecode(tmp, out, cap);
+    return 0;
+  }
+  if (len >= cap) return -1;
+  memcpy(out, raw, len);
+  out[len] = '\\0';
+  return 0;
 }
 static int oc_write_settings(const char *data, size_t len) {
   mkdir("/data/orbiscast", 0755);
@@ -261,13 +331,6 @@ static int oc_write_settings(const char *data, size_t len) {
 }"""
 srv = srv.replace(inc_anchor, inc_anchor + url_dec_helper, 1)
 
-request_anchor = "  char request[4096], method[12], path[1024]; size_t used = 0;"
-assert request_anchor in srv
-srv = srv.replace(request_anchor, "  char request[8192], method[12], path[6163]; size_t used = 0;", 1)
-scan_anchor = '  if (sscanf(request, "%11s %1023s", method, path) != 2) goto done;'
-assert scan_anchor in srv
-srv = srv.replace(scan_anchor, '  if (sscanf(request, "%11s %6162s", method, path) != 2) goto done;', 1)
-
 pub_anchor = "    } else { live.rec_frames++; live.rec_bytes += length; }\n  }\n  pthread_cond_broadcast(&live.changed);\n  pthread_mutex_unlock(&live.lock);"
 assert pub_anchor in srv
 feed_snippet = """    } else { live.rec_frames++; live.rec_bytes += length; }
@@ -289,7 +352,7 @@ route_anchor = '  else if (!strcmp(method, "GET") && !strcmp(path, "/status.json
 assert route_anchor in srv
 rtmp_routes = route_anchor + """
   else if (!strcmp(method, "GET") && !strcmp(path, "/rtmp/status")) {
-    char j[320];
+    char j[512];
     size_t jn = ps4_rtmp_bridge_status_json(j, sizeof(j));
     reply(fd, "application/json", j, jn);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/overlay")) {
@@ -308,29 +371,56 @@ rtmp_routes = route_anchor + """
       fclose(settings_file);
       reply(fd, "application/json", settings, settings_len);
     }
-  } else if (!strcmp(method, "POST") && !strncmp(path, "/oc/settings?data=", 18)) {
-    char decoded[2050];
-    size_t decoded_len = oc_urldecode(path + 18, decoded, sizeof(decoded));
-    if (decoded_len <= 2048 && decoded[0] == '{' && oc_write_settings(decoded, decoded_len) == 0) {
+  } else if (!strcmp(method, "POST") && !strcmp(path, "/oc/settings")) {
+    char body[2049];
+    size_t body_len = 0;
+    if (oc_read_post_body(fd, request, used, body, sizeof(body), &body_len) == 0 &&
+        body_len <= 2048 && ps4_json_validate_object(body, body_len) &&
+        oc_write_settings(body, body_len) == 0) {
       reply(fd, "application/json", "{\\"ok\\":true}", 11);
     } else {
       reply(fd, "application/json", "{\\"ok\\":false}", 12);
     }
-  } else if (!strcmp(method, "POST") && !strncmp(path, "/rtmp/config?url=", 17)) {
-    char decoded[512];
-    oc_urldecode(path + 17, decoded, sizeof(decoded));
-    int rc = ps4_rtmp_bridge_set_config(decoded);
+  } else if (!strcmp(method, "POST") && (!strcmp(path, "/rtmp/config") || !strncmp(path, "/rtmp/config?url=", 17))) {
+    char decoded[512] = {0};
+    int valid_req = 0;
+    if (!strncmp(path, "/rtmp/config?url=", 17)) {
+      oc_urldecode(path + 17, decoded, sizeof(decoded));
+      valid_req = decoded[0] != '\\0';
+    } else {
+      char raw[512];
+      size_t raw_len = 0;
+      if (oc_read_post_body(fd, request, used, raw, sizeof(raw), &raw_len) == 0 &&
+          oc_parse_url_payload(raw, raw_len, decoded, sizeof(decoded)) == 0 && decoded[0]) {
+        valid_req = 1;
+      }
+    }
+    int rc = valid_req ? ps4_rtmp_bridge_set_config(decoded) : -1;
     if (rc == 0) reply(fd, "application/json", "{\\"ok\\":true}", 11);
     else reply(fd, "application/json", "{\\"ok\\":false}", 12);
   } else if (!strcmp(method, "POST") && (!strcmp(path, "/rtmp/start") || !strncmp(path, "/rtmp/start?url=", 16))) {
-    if (ps4_rtmp_bridge_is_standby()) {
-      reply(fd, "application/json", "{\\"ok\\":false}", 12);
+    char decoded[512] = {0};
+    int body_err = 0;
+    if (!strncmp(path, "/rtmp/start?url=", 16)) {
+      oc_urldecode(path + 16, decoded, sizeof(decoded));
+    } else {
+      char raw[512];
+      size_t raw_len = 0;
+      int brc = oc_read_post_body(fd, request, used, raw, sizeof(raw), &raw_len);
+      if (brc < 0 || (brc == 0 && raw_len > 0 && oc_parse_url_payload(raw, raw_len, decoded, sizeof(decoded)) != 0)) {
+        body_err = 1;
+      }
+    }
+    if (body_err) {
+      reply(fd, "application/json", "{\\"ok\\":false,\\"error\\":\\"invalid_url\\"}", 34);
+    } else if (ps4_rtmp_bridge_is_standby()) {
+      reply(fd, "application/json", "{\\"ok\\":false,\\"error\\":\\"standby\\"}", 30);
+    } else if (ps4_rtmp_bridge_is_active()) {
+      reply(fd, "application/json", "{\\"ok\\":false,\\"error\\":\\"active\\"}", 29);
     } else {
     int w = 1280, h = 720, f = 60;
     unsigned char sps[128], pps[128];
     size_t sps_len = 0, pps_len = 0;
-    char decoded[512] = {0};
-    if (!strncmp(path, "/rtmp/start?url=", 16)) oc_urldecode(path + 16, decoded, sizeof(decoded));
     pthread_mutex_lock(&live.lock);
     if (live.width > 0) w = live.width;
     if (live.height > 0) h = live.height;
@@ -343,7 +433,7 @@ rtmp_routes = route_anchor + """
     orbiscast_audio_udp_start(ORBISCAST_AUDIO_UDP_PORT);
     int rc = ps4_rtmp_bridge_start(decoded[0] ? decoded : NULL, w, h, f, ORBISCAST_AUDIO_RATE, ORBISCAST_AUDIO_CHANNELS);
     if (rc == 0) reply(fd, "application/json", "{\\"ok\\":true}", 11);
-    else reply(fd, "application/json", "{\\"ok\\":false}", 12);
+    else reply(fd, "application/json", "{\\"ok\\":false,\\"error\\":\\"start_failed\\"}", 35);
     }
   } else if (!strcmp(method, "POST") && !strcmp(path, "/rtmp/stop")) {
     ps4_rtmp_bridge_stop();
@@ -371,11 +461,11 @@ src_anchor = '"$root/src/common/http/server.c"'
 assert src_anchor in bld
 bld = bld.replace(
     src_anchor,
-    src_anchor + ' "$root/src/ps4_stream/amf0.c" "$root/src/ps4_stream/h264_flv.c" "$root/src/ps4_stream/rtmp_client.c" "$root/src/ps4_stream/rtmp_bridge.c" "$root/src/ps4_stream/aac_udp.c" "${VO_AACENC_LIB:-/opt/vo-aacenc/lib/libvo-aacenc.a}"',
+    src_anchor + ' "$root/src/ps4_stream/stream_target.c" "$root/src/ps4_stream/amf0.c" "$root/src/ps4_stream/h264_flv.c" "$root/src/ps4_stream/rtmp_client.c" "$root/src/ps4_stream/rtmp_bridge.c" "$root/src/ps4_stream/aac_udp.c" "${VO_AACENC_LIB:-/opt/vo-aacenc/lib/libvo-aacenc.a}"',
 )
 bld = bld.replace(
     'includes=(-I"$root/src" -I"$root/build/generated")',
-    'includes=(-I"$root/src" -I"$root/build/generated" -I/opt/vo-aacenc/include -DORBISCAST_HAS_VO_AACENC=1 -DORBISCAST_PS4_NOTIFY=1)',
+    f'includes=(-I"$root/src" -I"$root/build/generated" -I/opt/vo-aacenc/include -DORBISCAST_HAS_VO_AACENC=1 -DORBISCAST_PS4_NOTIFY=1 -DORBISCAST_VERSION=\\"{app_version}\\")',
     1,
 )
 open(bld_path, "w", encoding="utf-8").write(bld)
@@ -573,6 +663,7 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets | ssh -o
 
       echo \"=== [3/4] Building OrbisCast .pkg (PS4) ===\"
       clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
+        -DORBISCAST_VERSION=\\\"$VERSION\\\" \
         -isysroot \$TC -isystem \$TC/include \
         -c /work/launcher/main.c -o /work/out/launcher.o
       ld.lld -m elf_x86_64 -pie --script \$TC/link.x --eh-frame-hdr \
