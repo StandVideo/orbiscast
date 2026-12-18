@@ -122,12 +122,12 @@ Requires a Linux/Docker builder with:
 YouTube sign-in needs a Google OAuth client of type **TV and Limited Input** with the YouTube Data API enabled. Pass its ID and secret to the build:
 
 ```sh
-ORBISCAST_VERSION=<VERSION> ORBISCAST_GOOGLE_CLIENT_ID=<CLIENT_ID> ORBISCAST_GOOGLE_CLIENT_SECRET=<CLIENT_SECRET> bash scripts/build-release.sh
+ORBISCAST_GOOGLE_CLIENT_ID=<CLIENT_ID> ORBISCAST_GOOGLE_CLIENT_SECRET=<CLIENT_SECRET> bash scripts/build-release.sh
 ```
 
 Outputs `build/ps4/orbiscast-daemon.elf`, `build/ps4/orbiscast_audio_tap.prx`, `build/ps4/OrbisCast-v<VERSION>.pkg`, the fixed-name `build/ps4/orbiscast-ps4.pkg` for package browsers, and `build/ps4/SHA256SUMS.txt`. Upload both PKG files to each GitHub release.
 
-Before every release, increment `PS4_APP_VERSION` (`01.06`, `01.07`, …, `01.99`, `02.00`). It is the numeric `XX.YY` version written to the PKG's `APP_VER` and `VERSION`; stores and package browsers use it for update checks, so it must increase with every release even when the marketing version is a patch release.
+OrbisCast uses PS4-style `XX.YY` versions everywhere rather than semver: GitHub tags are `v01.00`, `v01.01`, …, store listings use `01.00`, `01.01`, …, and the same value is written to the PKG's `APP_VER` and `VERSION`. Homebrew update checkers read those PKG fields directly. Before every release, increment the root `VERSION` file (`01.00`, `01.01`, …, `01.99`, `02.00`); do not maintain a separate display version.
 
 ---
 

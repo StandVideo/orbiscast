@@ -5,16 +5,12 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 PBS_SRC=${PBS_PAYLOAD_DIR:-"$ROOT/../fork/PBS-Payload"}
 DOCKER_HOST_SSH=${PS4_DOCKER_HOST:-docker}
 OUT_DIR="$ROOT/build/ps4"
-VERSION=${ORBISCAST_VERSION:?Set ORBISCAST_VERSION to the release version, for example 0.6.0}
-APP_VER=${ORBISCAST_APP_VER:-$(tr -d '[:space:]' < "$ROOT/PS4_APP_VERSION")}
+VERSION=$(tr -d '[:space:]' < "$ROOT/VERSION")
+APP_VER=$VERSION
 CONTENT_ID="IV0000-ORBC00001_00-ORBISCAST0000000"
 
-if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "ORBISCAST_VERSION must be numeric X.Y.Z; got '$VERSION'" >&2
-  exit 1
-fi
-if [[ ! "$APP_VER" =~ ^[0-9]{2}\.[0-9]{2}$ ]]; then
-  echo "PS4_APP_VERSION must be numeric XX.YY; got '$APP_VER'" >&2
+if [[ ! "$VERSION" =~ ^[0-9]{2}\.[0-9]{2}$ ]]; then
+  echo "VERSION must be numeric XX.YY; got '$VERSION'" >&2
   exit 1
 fi
 
