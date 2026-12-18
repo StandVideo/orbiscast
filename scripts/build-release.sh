@@ -41,6 +41,7 @@ cp "$ROOT/assets/icon0.png" "$ROOT/assets/pic1.png" "$TMP_STAGE/assets/"
 python3 - "$TMP_STAGE/payload/src/common/http/server.c" \
           "$TMP_STAGE/payload/build.sh" \
           "$TMP_STAGE/payload/src/platform/ps4/system/kernel_write.c" \
+          "$TMP_STAGE/payload/src/platform/ps4/system/layout.c" \
           "$TMP_STAGE/payload/web/h264.html" \
           "$ROOT/web/orbiscast_panel.html" \
           "$TMP_STAGE/payload/src/platform/ps4/main.c" \
@@ -54,7 +55,7 @@ import re
 import sys
 import urllib.parse
 
-srv_path, bld_path, kw_path, html_path, panel_path, main_path, favicon_path, overlay_path, app_path, oauth_path, pages_path = sys.argv[1:12]
+srv_path, bld_path, kw_path, layout_path, html_path, panel_path, main_path, favicon_path, overlay_path, app_path, oauth_path, pages_path = sys.argv[1:13]
 
 # 1. Inject OrbisCast RTMP panel into embedded Web UI
 html = open(html_path, "r", encoding="utf-8").read()
@@ -124,6 +125,41 @@ if "has_rep_movsq" not in kw:
   }"""
     kw = kw.replace(kw_anchor, kw_fix, 1)
     open(kw_path, "w", encoding="utf-8").write(kw)
+
+# 2b. Harden PS4 runtime layout discovery in layout.c:
+# - Accept 6-byte "mov eax, 1; ret" ACMGR stubs alongside 3-byte and 8-byte forms.
+# - Accept the exact 6-NOP credential branch variant written by ps4-payload-dev/elfldr
+#   on 7.00-14.04 (mirrors allow_672_nop for 6.72).
+lay = open(layout_path, "r", encoding="utf-8").read()
+if "\\xb8\\x01\\x00\\x00\\x00\\xc3" not in lay:
+    acmgr_anchor = '  if (!memcmp(stub,"\\xb0\\x01\\xc3",3)) return 3;\n'
+    assert acmgr_anchor in lay
+    lay = lay.replace(
+        acmgr_anchor,
+        acmgr_anchor + '  if (!memcmp(stub,"\\xb8\\x01\\x00\\x00\\x00\\xc3",6)) return 6;\n',
+        1,
+    )
+if "allow_nop[]" not in lay:
+    allow_anchor = '_Static_assert(sizeof allow_mask == sizeof allow_pattern, "allow signature mask");\n'
+    assert allow_anchor in lay
+    allow_nop_def = """static const unsigned char allow_nop[] =
+  "\\x83\\xf8\\x2a\\x77\\x1c\\x48\\xb8\\x36\\x10\\x00\\x00\\x7e\\x02\\x00\\x00"
+  "\\x4c\\x0f\\xa3\\xe0\\x0f\\x83\\x02\\x02\\x00\\x00\\x85\\xdb\\x90\\x90\\x90\\x90\\x90\\x90"
+  "\\x4c\\x8b\\xb5\\xb8\\xfe\\xff\\xff\\x49\\x8b\\x46\\x08\\x48\\x8b\\x78\\x40\\xe8\\x49\\xc4\\x04\\x00";
+static const char allow_nop_mask[] =
+  "xxx??xxxxxxxxxxxxxxxx????xxxxxxxxxxx????xxxxxxxxx????";
+_Static_assert(sizeof allow_nop == sizeof allow_pattern, "allow NOP signature");
+_Static_assert(sizeof allow_nop_mask == sizeof allow_nop, "allow NOP mask");
+"""
+    lay = lay.replace(allow_anchor, allow_anchor + allow_nop_def, 1)
+    sig_anchor = '  {allow_pattern, allow_mask, sizeof allow_pattern-1, PBS_PS4_LAYOUT_GENERIC},\n'
+    assert sig_anchor in lay
+    lay = lay.replace(
+        sig_anchor,
+        sig_anchor + '  {allow_nop, allow_nop_mask, sizeof allow_nop-1, PBS_PS4_LAYOUT_GENERIC},\n',
+        1,
+    )
+open(layout_path, "w", encoding="utf-8").write(lay)
 
 # 3. Wire RTMP bridge + AAC UDP listener + URL decode + /rtmp/* routes in server.c
 srv = open(srv_path, "r", encoding="utf-8").read()
@@ -297,15 +333,50 @@ bld = bld.replace(
 )
 open(bld_path, "w", encoding="utf-8").write(bld)
 
-# 5. Remote Play auto-standby & auto-resume in PS4 main.c
+# 5. Startup error notifications, port-aware ready toast, and Remote Play standby in PS4 main.c
 m = open(main_path, "r", encoding="utf-8").read()
 m_inc = '#include "common/http/server.h"'
 assert m_inc in m
 m = m.replace(m_inc, m_inc + '\n#include "ps4_stream/rtmp_bridge.h"', 1)
 
+m_fw_fail = """  if (!firmware) {
+    fprintf(log, "PS4 kernel layout unavailable or unsupported; no capture or kernel patches attempted\\n");"""
+assert m_fw_fail in m
+m = m.replace(
+    m_fw_fail,
+    """  if (!firmware) {
+    ps4_rtmp_bridge_notify_startup_error(OC_START_ERR_LAYOUT, kernel_get_fw_version(), 0, 0, 0);
+    fprintf(log, "PS4 kernel layout unavailable or unsupported; no capture or kernel patches attempted\\n");""",
+    1,
+)
+
 m_var = "  unsigned retries = 0;"
 assert m_var in m
-m = m.replace(m_var, "  unsigned retries = 0;\n  int rp_standby = 0;", 1)
+m = m.replace(m_var, "  unsigned retries = 0;\n  int rp_standby = 0;\n  int startup_notified = 0;", 1)
+
+m_begin_fail = """  if (pbs_ps4_capture_begin(log)) {
+    pbs_problem_record(log, PBS_PROBLEM_FATAL, "ownership", 0, 0,"""
+assert m_begin_fail in m
+m = m.replace(
+    m_begin_fail,
+    """  if (pbs_ps4_capture_begin(log)) {
+    ps4_rtmp_bridge_notify_startup_error(OC_START_ERR_OWNERSHIP, 0, 0, 0, 0);
+    startup_notified = 1;
+    pbs_problem_record(log, PBS_PROBLEM_FATAL, "ownership", 0, 0,""",
+    1,
+)
+
+m_init_fail = """  if (rc < 0) {
+    pbs_problem_record(log, PBS_PROBLEM_FATAL, "init", rc, 0, "Avcap Init failed before any Open");"""
+assert m_init_fail in m
+m = m.replace(
+    m_init_fail,
+    """  if (rc < 0) {
+    ps4_rtmp_bridge_notify_startup_error(OC_START_ERR_INIT, 0, rc, 0, 0);
+    startup_notified = 1;
+    pbs_problem_record(log, PBS_PROBLEM_FATAL, "init", rc, 0, "Avcap Init failed before any Open");""",
+    1,
+)
 
 m_open = """  if (rc < 0 || !handle) {
     /* libSceAvcap may reserve its capture-ID bitmap before the IPC open"""
@@ -321,15 +392,34 @@ m_open_fix = """  if (((uint32_t)rc == 0x80a70008u || (rp_standby && (uint32_t)r
     ps4_rtmp_bridge_set_standby(0);
     goto cleanup;
   }
-""" + m_open
+  if (rc < 0 || !handle) {
+    if (!server_ready && !startup_notified) {
+      ps4_rtmp_bridge_notify_startup_error(OC_START_ERR_OPEN, 0, rc, 0, 0);
+      startup_notified = 1;
+    }
+    /* libSceAvcap may reserve its capture-ID bitmap before the IPC open"""
 m = m.replace(m_open, m_open_fix, 1)
+
+m_http_fail = """  if (pbs_h264_server_start_at_rate(port, width, height, PBS_PS4_CAPTURE_FPS, sps, sps_len, pps, pps_len)) {
+    fprintf(log, "HTTP server failed on ports %d-%d errno=%d\\n","""
+assert m_http_fail in m
+m = m.replace(
+    m_http_fail,
+    """  if (pbs_h264_server_start_at_rate(port, width, height, PBS_PS4_CAPTURE_FPS, sps, sps_len, pps, pps_len)) {
+    if (!server_ready && !startup_notified) {
+      ps4_rtmp_bridge_notify_startup_error(OC_START_ERR_HTTP, 0, 0, port, port + PBS_H264_PORT_SCAN - 1);
+      startup_notified = 1;
+    }
+    fprintf(log, "HTTP server failed on ports %d-%d errno=%d\\n",""",
+    1,
+)
 
 m_ready = "  server_ready = 1;"
 assert m_ready in m
 m = m.replace(
     m_ready,
     """  if (!server_ready) {
-    ps4_rtmp_bridge_notify("OrbisCast is ready. Hold L1+R1+Touchpad in a game for the quick menu.");
+    ps4_rtmp_bridge_notify_ready(pbs_h264_server_port(), port);
   }
   server_ready = 1;
   if (rp_standby) {
@@ -338,6 +428,20 @@ m = m.replace(
     retries = 0;
     ps4_rtmp_bridge_set_standby(0);
   }""",
+    1,
+)
+
+m_cleanup = """cleanup:
+  fprintf(log, "total packets=%llu bytes=%llu reopen=%u\\n","""
+assert m_cleanup in m
+m = m.replace(
+    m_cleanup,
+    """cleanup:
+  if (!server_ready && !startup_notified && status != 0) {
+    ps4_rtmp_bridge_notify_startup_error(OC_START_ERR_GENERIC, 0, 0, 0, 0);
+    startup_notified = 1;
+  }
+  fprintf(log, "total packets=%llu bytes=%llu reopen=%u\\n",""",
     1,
 )
 
@@ -405,6 +509,11 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets | ssh -o
       echo \"=== [1/4] Building orbiscast-daemon.elf (PS4) ===\"
       VO_AACENC_LIB=/opt/vo-aacenc/lib/libvo-aacenc.a bash payload/build.sh ps4 stream
       cp payload/build/ps4/pbs-remote-stream.elf /work/out/orbiscast-daemon.elf
+      OBJDUMP=\$(command -v llvm-objdump || command -v objdump || echo \$PS4_PAYLOAD_SDK/bin/llvm-objdump)
+      KINIT=\$(\$OBJDUMP -d /work/out/orbiscast-daemon.elf | awk \"/<__kernel_init>:/,/^$/\")
+      for fw in 0x13520000 0x14000000 0x14020000 0x14040000; do
+        echo \"\$KINIT\" | grep -qi \"\$fw\" || { echo \"ERROR: PS4_PAYLOAD_SDK missing \$fw in __kernel_init (update to ps4-payload-dev/sdk ec40489+)\" >&2; exit 1; }
+      done
 
       echo \"=== [2/4] Building orbiscast_audio_tap.prx (PS4) ===\"
       TC=\$OO_PS4_TOOLCHAIN

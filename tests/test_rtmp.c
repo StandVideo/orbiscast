@@ -265,10 +265,52 @@ static void test_rtmp_bridge_standby_and_av(void) {
   close(sfd);
 }
 
+static void test_startup_notifications(void) {
+  char buf[256];
+
+  assert(ps4_rtmp_bridge_format_ready(buf, sizeof(buf), 7520, 7520) > 0);
+  assert(strcmp(buf, "OrbisCast is ready. Hold L1+R1+Touchpad in a game for the quick menu.") == 0);
+
+  assert(ps4_rtmp_bridge_format_ready(buf, sizeof(buf), 7521, 7520) > 0);
+  assert(strstr(buf, "port 7521 (7520 busy)") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_LAYOUT, 0x13520001u, 0, 0, 0) > 0);
+  assert(strstr(buf, "FW 13.52") != NULL);
+  assert(strstr(buf, "/data/pbs/ps4/problems.txt") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_LAYOUT, 0x09008031u, 0, 0, 0) > 0);
+  assert(strstr(buf, "FW 9.00") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_LAYOUT, 0, 0, 0, 0) > 0);
+  assert(strstr(buf, "kernel layout unavailable") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_OWNERSHIP, 0, 0, 0, 0) > 0);
+  assert(strstr(buf, "Reboot") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_INIT, 0, -1, 0, 0) > 0);
+  assert(strstr(buf, "capture init failed.") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_INIT, 0, (int)0x80a70001u, 0, 0) > 0);
+  assert(strstr(buf, "0x80a70001") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_OPEN, 0, (int)0x80a70008u, 0, 0) > 0);
+  assert(strstr(buf, "Remote Play is active") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_OPEN, 0, (int)0x80a7000au, 0, 0) > 0);
+  assert(strstr(buf, "0x80a7000a") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_HTTP, 0, 0, 7520, 7529) > 0);
+  assert(strstr(buf, "ports 7520-7529") != NULL);
+
+  assert(ps4_rtmp_bridge_format_startup_error(buf, sizeof(buf), OC_START_ERR_GENERIC, 0, 0, 0, 0) > 0);
+  assert(strstr(buf, "/data/pbs/ps4/problems.txt") != NULL);
+}
+
 int run_rtmp_tests(void) {
   test_url_parse();
   test_amf0_and_flv();
   test_rtmp_loopback();
   test_rtmp_bridge_standby_and_av();
+  test_startup_notifications();
   return 0;
 }

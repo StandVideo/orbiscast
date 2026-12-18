@@ -124,6 +124,9 @@ static void register_goldhen_plugin(void) {
   }
 }
 
+#define OC_HTTP_PORT_BASE 7520
+#define OC_HTTP_PORT_SCAN 10
+
 static int port_open_local(uint16_t port) {
   int fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return 0;
@@ -137,9 +140,18 @@ static int port_open_local(uint16_t port) {
   return ok;
 }
 
-static int launch_daemon_via_binloader(const char *elf_path) {
-  if (port_open_local(7520)) {
-    return 1;
+static uint16_t find_daemon_port(void) {
+  for (uint16_t p = OC_HTTP_PORT_BASE; p < OC_HTTP_PORT_BASE + OC_HTTP_PORT_SCAN; p++) {
+    if (port_open_local(p)) return p;
+  }
+  return 0;
+}
+
+static int launch_daemon_via_binloader(const char *elf_path, int *binloader_ok) {
+  *binloader_ok = 1;
+  uint16_t existing = find_daemon_port();
+  if (existing) {
+    return (int)existing;
   }
   int in = open(elf_path, O_RDONLY);
   if (in < 0) return 0;
@@ -164,14 +176,44 @@ static int launch_daemon_via_binloader(const char *elf_path) {
         off += w;
       }
     }
+  } else {
+    *binloader_ok = 0;
   }
   close(fd);
   close(in);
+  if (!*binloader_ok) return 0;
   for (int i = 0; i < 20; i++) {
-    if (port_open_local(7520)) return 1;
+    uint16_t port = find_daemon_port();
+    if (port) return (int)port;
     usleep(250000);
   }
   return 0;
+}
+
+static int read_problem_summary(int had_before, time_t mtime_before, char *out, size_t cap) {
+  if (!out || cap == 0) return 0;
+  out[0] = '\0';
+  struct stat st;
+  if (stat("/data/pbs/ps4/problems.txt", &st) != 0) return 0;
+  if (had_before && st.st_mtime == mtime_before) return 0;
+  FILE *f = fopen("/data/pbs/ps4/problems.txt", "r");
+  if (!f) return 0;
+  char line[256];
+  char last[256];
+  last[0] = '\0';
+  while (fgets(line, sizeof(line), f)) {
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+      line[--len] = '\0';
+    }
+    if (strncmp(line, "FATAL ", 6) == 0 || strncmp(line, "SUMMARY ", 8) == 0) {
+      snprintf(last, sizeof(last), "%s", line);
+    }
+  }
+  fclose(f);
+  if (!last[0]) return 0;
+  snprintf(out, cap, "%s", last);
+  return 1;
 }
 
 static void show_notice(int32_t user_id, const char *text) {
@@ -214,7 +256,10 @@ int main(void) {
   copy_file("/app0/orbiscast_audio_tap.prx", "/data/GoldHEN/plugins/orbiscast_audio_tap.prx");
   register_goldhen_plugin();
   copy_file("/app0/orbiscast-daemon.elf", "/data/orbiscast/orbiscast-daemon.elf");
-  int daemon_up = launch_daemon_via_binloader("/data/orbiscast/orbiscast-daemon.elf");
+  struct stat prob_before;
+  int had_prob_before = (stat("/data/pbs/ps4/problems.txt", &prob_before) == 0);
+  int binloader_ok = 0;
+  int daemon_port = launch_daemon_via_binloader("/data/orbiscast/orbiscast-daemon.elf", &binloader_ok);
 
   int32_t user_id = 0;
   sceUserServiceGetInitialUser(&user_id);
@@ -226,12 +271,31 @@ int main(void) {
   // The splash screen stays above the browser dialog until the app hides it.
   sceSystemServiceHideSplashScreen();
 
-  if (!daemon_up) {
-    show_notice(user_id,
-                "OrbisCast couldn't start.\nIf Remote Play is connected, disconnect it first. Otherwise turn on BinLoader Server in GoldHEN Settings. Then open OrbisCast again.");
+  if (!daemon_port) {
+    if (!binloader_ok) {
+      show_notice(user_id,
+                  "OrbisCast couldn't connect to BinLoader on port 9090.\nTurn on BinLoader Server in GoldHEN Settings, then open OrbisCast again.");
+    } else {
+      char summary[256];
+      char msg[512];
+      if (read_problem_summary(had_prob_before, had_prob_before ? prob_before.st_mtime : 0, summary, sizeof(summary))) {
+        snprintf(msg,
+                 sizeof(msg),
+                 "OrbisCast couldn't start.\n%s\nDisconnect Remote Play if active, or check /data/pbs/ps4/problems.txt.",
+                 summary);
+      } else {
+        snprintf(msg,
+                 sizeof(msg),
+                 "OrbisCast daemon exited before starting (no new log written).\nYour PS4 firmware may not be supported by this build. Disconnect Remote Play if active, or check /data/pbs/ps4/problems.txt.");
+      }
+      show_notice(user_id, msg);
+    }
     sceSystemServiceLoadExec("exit", NULL);
     return 0;
   }
+
+  char app_url[64];
+  snprintf(app_url, sizeof(app_url), "http://127.0.0.1:%d/app", daemon_port);
 
   oc_web_dialog_param_t param;
   memset(&param, 0, sizeof(param));
@@ -245,7 +309,7 @@ int main(void) {
   param.height = OC_VIDEO_HEIGHT;
   param.header_width = OC_VIDEO_WIDTH;
   param.user_id = user_id;
-  param.url = "http://127.0.0.1:7520/app";
+  param.url = app_url;
 
   if (sceWebBrowserDialogInitialize() >= 0) {
     if (sceWebBrowserDialogOpen(&param) >= 0) {

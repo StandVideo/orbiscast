@@ -38,6 +38,124 @@ void ps4_rtmp_bridge_notify(const char *msg) {
 #endif
 }
 
+size_t ps4_rtmp_bridge_format_ready(char *out, size_t cap, int port, int default_port) {
+  if (!out || cap == 0) {
+    return 0;
+  }
+  int n;
+  if (port > 0 && default_port > 0 && port != default_port) {
+    n = snprintf(out,
+                 cap,
+                 "OrbisCast is ready on port %d (%d busy). Hold L1+R1+Touchpad in a game for the quick menu.",
+                 port,
+                 default_port);
+  } else {
+    n = snprintf(out, cap, "OrbisCast is ready. Hold L1+R1+Touchpad in a game for the quick menu.");
+  }
+  if (n < 0) {
+    out[0] = '\0';
+    return 0;
+  }
+  return (size_t)n >= cap ? cap - 1 : (size_t)n;
+}
+
+size_t ps4_rtmp_bridge_format_startup_error(char *out,
+                                            size_t cap,
+                                            oc_startup_err_t kind,
+                                            uint32_t fw_version,
+                                            int rc,
+                                            int port_start,
+                                            int port_end) {
+  if (!out || cap == 0) {
+    return 0;
+  }
+  int n = 0;
+  switch (kind) {
+    case OC_START_ERR_LAYOUT:
+      if (fw_version != 0) {
+        n = snprintf(out,
+                     cap,
+                     "OrbisCast couldn't start on FW %x.%02x: kernel layout not matched. Check /data/pbs/ps4/problems.txt.",
+                     (unsigned)((fw_version >> 24) & 0xffu),
+                     (unsigned)((fw_version >> 16) & 0xffu));
+      } else {
+        n = snprintf(out,
+                     cap,
+                     "OrbisCast couldn't start: kernel layout unavailable. Check /data/pbs/ps4/problems.txt.");
+      }
+      break;
+    case OC_START_ERR_OWNERSHIP:
+      n = snprintf(out,
+                   cap,
+                   "OrbisCast couldn't start: previous capture session is still open. Reboot and try again.");
+      break;
+    case OC_START_ERR_INIT:
+      if (rc != 0 && rc != -1) {
+        n = snprintf(out,
+                     cap,
+                     "OrbisCast couldn't start: capture init failed (0x%08x). Check /data/pbs/ps4/problems.txt.",
+                     (unsigned)rc);
+      } else {
+        n = snprintf(out,
+                     cap,
+                     "OrbisCast couldn't start: capture init failed. Check /data/pbs/ps4/problems.txt.");
+      }
+      break;
+    case OC_START_ERR_OPEN:
+      if ((uint32_t)rc == 0x80a70008u) {
+        n = snprintf(out,
+                     cap,
+                     "OrbisCast couldn't start: Remote Play is active. Disconnect Remote Play and try again.");
+      } else if (rc != 0 && rc != -1) {
+        n = snprintf(out,
+                     cap,
+                     "OrbisCast couldn't start: video capture failed (0x%08x). Check /data/pbs/ps4/problems.txt.",
+                     (unsigned)rc);
+      } else {
+        n = snprintf(out,
+                     cap,
+                     "OrbisCast couldn't start: video capture failed. Check /data/pbs/ps4/problems.txt.");
+      }
+      break;
+    case OC_START_ERR_HTTP:
+      n = snprintf(out,
+                   cap,
+                   "OrbisCast couldn't start: ports %d-%d are busy. Close other services and try again.",
+                   port_start,
+                   port_end);
+      break;
+    case OC_START_ERR_GENERIC:
+    default:
+      n = snprintf(out,
+                   cap,
+                   "OrbisCast couldn't start: capture failed to initialize. Check /data/pbs/ps4/problems.txt.");
+      break;
+  }
+  if (n < 0) {
+    out[0] = '\0';
+    return 0;
+  }
+  return (size_t)n >= cap ? cap - 1 : (size_t)n;
+}
+
+void ps4_rtmp_bridge_notify_ready(int port, int default_port) {
+  char msg[192];
+  if (ps4_rtmp_bridge_format_ready(msg, sizeof(msg), port, default_port) > 0) {
+    ps4_rtmp_bridge_notify(msg);
+  }
+}
+
+void ps4_rtmp_bridge_notify_startup_error(oc_startup_err_t kind,
+                                          uint32_t fw_version,
+                                          int rc,
+                                          int port_start,
+                                          int port_end) {
+  char msg[192];
+  if (ps4_rtmp_bridge_format_startup_error(msg, sizeof(msg), kind, fw_version, rc, port_start, port_end) > 0) {
+    ps4_rtmp_bridge_notify(msg);
+  }
+}
+
 typedef struct {
   uint8_t *data;
   size_t len;

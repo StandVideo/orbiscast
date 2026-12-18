@@ -13,7 +13,30 @@ void ps4_rtmp_bridge_feed_video(const uint8_t *annexb, size_t len, uint32_t pts9
 void ps4_rtmp_bridge_feed_aac(const uint8_t *aac_raw, size_t len, uint32_t ts_ms);
 void ps4_rtmp_bridge_set_standby(int standby);
 int ps4_rtmp_bridge_is_standby(void);
+typedef enum {
+  OC_START_ERR_LAYOUT = 1,
+  OC_START_ERR_OWNERSHIP = 2,
+  OC_START_ERR_INIT = 3,
+  OC_START_ERR_OPEN = 4,
+  OC_START_ERR_HTTP = 5,
+  OC_START_ERR_GENERIC = 6
+} oc_startup_err_t;
+
 void ps4_rtmp_bridge_notify(const char *msg);
+size_t ps4_rtmp_bridge_format_ready(char *out, size_t cap, int port, int default_port);
+size_t ps4_rtmp_bridge_format_startup_error(char *out,
+                                            size_t cap,
+                                            oc_startup_err_t kind,
+                                            uint32_t fw_version,
+                                            int rc,
+                                            int port_start,
+                                            int port_end);
+void ps4_rtmp_bridge_notify_ready(int port, int default_port);
+void ps4_rtmp_bridge_notify_startup_error(oc_startup_err_t kind,
+                                          uint32_t fw_version,
+                                          int rc,
+                                          int port_start,
+                                          int port_end);
 int ps4_rtmp_bridge_is_active(void);
 size_t ps4_rtmp_bridge_status_json(char *out, size_t cap);
 
