@@ -510,10 +510,11 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets | ssh -o
       VO_AACENC_LIB=/opt/vo-aacenc/lib/libvo-aacenc.a bash payload/build.sh ps4 stream
       cp payload/build/ps4/pbs-remote-stream.elf /work/out/orbiscast-daemon.elf
       OBJDUMP=\$(command -v llvm-objdump || command -v objdump || echo \$PS4_PAYLOAD_SDK/bin/llvm-objdump)
-      KINIT=\$(\$OBJDUMP -d /work/out/orbiscast-daemon.elf | awk \"/<__kernel_init>:/,/^$/\")
+      \$OBJDUMP -d --disassemble-symbols=__kernel_init /work/out/orbiscast-daemon.elf > /tmp/kinit.dis
       for fw in 0x13520000 0x14000000 0x14020000 0x14040000; do
-        echo \"\$KINIT\" | grep -qi \"\$fw\" || { echo \"ERROR: PS4_PAYLOAD_SDK missing \$fw in __kernel_init (update to ps4-payload-dev/sdk ec40489+)\" >&2; exit 1; }
+        grep -qi \"\$fw\" /tmp/kinit.dis || { echo \"ERROR: PS4_PAYLOAD_SDK missing \$fw in __kernel_init (update to ps4-payload-dev/sdk ec40489+)\" >&2; exit 1; }
       done
+      rm -f /tmp/kinit.dis
 
       echo \"=== [2/4] Building orbiscast_audio_tap.prx (PS4) ===\"
       TC=\$OO_PS4_TOOLCHAIN
