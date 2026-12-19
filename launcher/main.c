@@ -80,7 +80,12 @@ static void video_present(void) {
 static int copy_file(const char *src, const char *dst) {
   int in = open(src, O_RDONLY);
   if (in < 0) return -1;
-  int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+  char tmp[512];
+  if (snprintf(tmp, sizeof(tmp), "%s.tmp", dst) >= (int)sizeof(tmp)) {
+    close(in);
+    return -1;
+  }
+  int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0755);
   if (out < 0) {
     close(in);
     return -1;
@@ -94,6 +99,7 @@ static int copy_file(const char *src, const char *dst) {
       if (w <= 0) {
         close(in);
         close(out);
+        unlink(tmp);
         return -1;
       }
       off += w;
@@ -101,6 +107,10 @@ static int copy_file(const char *src, const char *dst) {
   }
   close(in);
   close(out);
+  if (n < 0 || rename(tmp, dst) != 0) {
+    unlink(tmp);
+    return -1;
+  }
   return 0;
 }
 
@@ -292,9 +302,14 @@ int main(void) {
   sceUserServiceInitialize(NULL);
 
   mkdir("/data/orbiscast", 0755);
+  mkdir("/data/orbiscast/web", 0755);
   mkdir("/data/GoldHEN", 0755);
   mkdir("/data/GoldHEN/plugins", 0755);
 
+  copy_file("/app0/oc_index.html", "/data/orbiscast/web/index.html");
+  copy_file("/app0/oc_app.html", "/data/orbiscast/web/app.html");
+  copy_file("/app0/oc_overlay.html", "/data/orbiscast/web/overlay.html");
+  copy_file("/app0/oc_oauth.js", "/data/orbiscast/web/oauth.js");
   copy_file("/app0/orbiscast_audio_tap.prx", "/data/GoldHEN/plugins/orbiscast_audio_tap.prx");
   register_goldhen_plugin();
   copy_file("/app0/orbiscast-daemon.elf", "/data/orbiscast/orbiscast-daemon.elf");

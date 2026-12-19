@@ -30,7 +30,7 @@ trap 'rm -rf "$TMP_STAGE"' EXIT
 cp -R "$PBS_SRC/payload" "$TMP_STAGE/payload"
 cp -R "$PBS_SRC/tools" "$TMP_STAGE/tools"
 printf '%s\n' "$VERSION" > "$TMP_STAGE/VERSION"
-mkdir -p "$TMP_STAGE/payload/src/ps4_stream" "$TMP_STAGE/plugin" "$TMP_STAGE/launcher" "$TMP_STAGE/assets"
+mkdir -p "$TMP_STAGE/payload/src/ps4_stream" "$TMP_STAGE/plugin" "$TMP_STAGE/launcher" "$TMP_STAGE/assets" "$TMP_STAGE/web"
 cp "$ROOT"/src/stream_target.h "$ROOT"/src/stream_target.c "$TMP_STAGE/payload/src/ps4_stream/"
 cp "$ROOT"/src/rtmp/*.h "$ROOT"/src/rtmp/*.c "$TMP_STAGE/payload/src/ps4_stream/"
 cp "$ROOT"/src/audio/*.h "$ROOT"/src/audio/*.c "$TMP_STAGE/payload/src/ps4_stream/"
@@ -53,13 +53,14 @@ python3 - "$TMP_STAGE/payload/src/common/http/server.c" \
           "$ROOT/web/app.html" \
           "$ROOT/web/oauth.js" \
           "$TMP_STAGE/payload/src/ps4_stream/orbiscast_pages.h" \
-          "$VERSION" << 'PY'
+          "$VERSION" \
+          "$TMP_STAGE/web" << 'PY'
 import os
 import re
 import sys
 import urllib.parse
 
-srv_path, bld_path, kw_path, layout_path, rem_h_path, rem_c_path, html_path, panel_path, main_path, favicon_path, overlay_path, app_path, oauth_path, pages_path, app_version = sys.argv[1:16]
+srv_path, bld_path, kw_path, layout_path, rem_h_path, rem_c_path, html_path, panel_path, main_path, favicon_path, overlay_path, app_path, oauth_path, pages_path, app_version, web_stage_dir = sys.argv[1:17]
 
 # 1. Inject OrbisCast RTMP panel into embedded Web UI
 html = open(html_path, "r", encoding="utf-8").read()
@@ -85,13 +86,19 @@ open(html_path, "w", encoding="utf-8").write(html)
 def oc_c_escape(text):
     return text.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "\\n").replace("?", r"\?")
 
-overlay = oc_c_escape(open(overlay_path, "r", encoding="utf-8").read())
-app = oc_c_escape(open(app_path, "r", encoding="utf-8").read())
-oauth = open(oauth_path, "r", encoding="utf-8").read()
+overlay_raw = open(overlay_path, "r", encoding="utf-8").read()
+app_raw = open(app_path, "r", encoding="utf-8").read()
+oauth_raw = open(oauth_path, "r", encoding="utf-8").read()
 for name in ("ORBISCAST_GOOGLE_CLIENT_ID", "ORBISCAST_GOOGLE_CLIENT_SECRET"):
-    assert oauth.count("@" + name + "@") == 1
-    oauth = oauth.replace("@" + name + "@", os.environ[name])
-oauth = oc_c_escape(oauth)
+    assert oauth_raw.count("@" + name + "@") == 1
+    oauth_raw = oauth_raw.replace("@" + name + "@", os.environ[name])
+open(os.path.join(web_stage_dir, "index.html"), "w", encoding="utf-8").write(html)
+open(os.path.join(web_stage_dir, "overlay.html"), "w", encoding="utf-8").write(overlay_raw)
+open(os.path.join(web_stage_dir, "app.html"), "w", encoding="utf-8").write(app_raw)
+open(os.path.join(web_stage_dir, "oauth.js"), "w", encoding="utf-8").write(oauth_raw)
+overlay = oc_c_escape(overlay_raw)
+app = oc_c_escape(app_raw)
+oauth = oc_c_escape(oauth_raw)
 open(pages_path, "w", encoding="utf-8").write(
     "#pragma once\n"
     'static const char OC_OVERLAY_HTML[] = "' + overlay + '";\n'
@@ -328,6 +335,33 @@ static int oc_write_settings(const char *data, size_t len) {
     return -1;
   }
   return 0;
+}
+static int reply(int fd, const char *type, const void *data, size_t size);
+static void oc_reply_web(int fd, const char *disk_path, const char *ctype,
+                         const char *fallback, size_t fallback_len) {
+  FILE *f = fopen(disk_path, "rb");
+  if (f) {
+    if (fseek(f, 0, SEEK_END) == 0) {
+      long sz = ftell(f);
+      if (sz > 0 && sz <= 262144L && fseek(f, 0, SEEK_SET) == 0) {
+        char *buf = malloc((size_t)sz);
+        if (buf) {
+          size_t got = fread(buf, 1, (size_t)sz, f);
+          fclose(f);
+          if (got == (size_t)sz) {
+            reply(fd, ctype, buf, got);
+            free(buf);
+            return;
+          }
+          free(buf);
+          reply(fd, ctype, fallback, fallback_len);
+          return;
+        }
+      }
+    }
+    fclose(f);
+  }
+  reply(fd, ctype, fallback, fallback_len);
 }"""
 srv = srv.replace(inc_anchor, inc_anchor + url_dec_helper, 1)
 
@@ -348,6 +382,14 @@ srv = srv.replace(
     1,
 )
 
+root_anchor = '  if (!strcmp(method, "GET") && !strcmp(path, "/")) reply(fd, "text/html; charset=utf-8", PBS_H264_HTML, sizeof PBS_H264_HTML - 1);'
+assert root_anchor in srv
+srv = srv.replace(
+    root_anchor,
+    '  if (!strcmp(method, "GET") && !strcmp(path, "/")) oc_reply_web(fd, "/data/orbiscast/web/index.html", "text/html; charset=utf-8", PBS_H264_HTML, sizeof PBS_H264_HTML - 1);',
+    1,
+)
+
 route_anchor = '  else if (!strcmp(method, "GET") && !strcmp(path, "/status.json")) status(fd);'
 assert route_anchor in srv
 rtmp_routes = route_anchor + """
@@ -356,11 +398,11 @@ rtmp_routes = route_anchor + """
     size_t jn = ps4_rtmp_bridge_status_json(j, sizeof(j));
     reply(fd, "application/json", j, jn);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/overlay")) {
-    reply(fd, "text/html; charset=utf-8", OC_OVERLAY_HTML, sizeof(OC_OVERLAY_HTML) - 1);
+    oc_reply_web(fd, "/data/orbiscast/web/overlay.html", "text/html; charset=utf-8", OC_OVERLAY_HTML, sizeof(OC_OVERLAY_HTML) - 1);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/app")) {
-    reply(fd, "text/html; charset=utf-8", OC_APP_HTML, sizeof(OC_APP_HTML) - 1);
+    oc_reply_web(fd, "/data/orbiscast/web/app.html", "text/html; charset=utf-8", OC_APP_HTML, sizeof(OC_APP_HTML) - 1);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/oc/oauth.js")) {
-    reply(fd, "text/javascript; charset=utf-8", OC_OAUTH_JS, sizeof(OC_OAUTH_JS) - 1);
+    oc_reply_web(fd, "/data/orbiscast/web/oauth.js", "text/javascript; charset=utf-8", OC_OAUTH_JS, sizeof(OC_OAUTH_JS) - 1);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/oc/settings")) {
     FILE *settings_file = fopen("/data/orbiscast/settings.json", "rb");
     if (!settings_file) {
@@ -623,7 +665,7 @@ m = m.replace(m_retry, m_retry_fix, 1)
 open(main_path, "w", encoding="utf-8").write(m)
 PY
 
-tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets | ssh -o BatchMode=yes "$DOCKER_HOST_SSH" "
+tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets web | ssh -o BatchMode=yes "$DOCKER_HOST_SSH" "
   set -euo pipefail
   docker run --rm -v /tmp/orbiscast-rel:/work ps4-stream-builder:latest bash -c 'rm -rf /work/* && chmod 777 /work' 2>/dev/null || mkdir -p /tmp/orbiscast-rel
   tar -xzf - -C /tmp/orbiscast-rel
@@ -690,11 +732,15 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets | ssh -o
       cp \$TC/src/modules/libc.prx /work/stage/sce_module/libc.prx
       cp \$TC/src/modules/libSceFios2.prx /work/stage/sce_module/libSceFios2.prx
       cp \$TC/samples/dialogs/sce_sys/about/right.sprx /work/stage/sce_sys/about/right.sprx
+      cp /work/web/index.html /work/stage/oc_index.html
+      cp /work/web/app.html /work/stage/oc_app.html
+      cp /work/web/overlay.html /work/stage/oc_overlay.html
+      cp /work/web/oauth.js /work/stage/oc_oauth.js
       cp /work/out/orbiscast-daemon.elf /work/stage/orbiscast-daemon.elf
       cp /work/out/orbiscast_audio_tap.prx /work/stage/orbiscast_audio_tap.prx
 
       \$TC/bin/linux/create-gp4 -out /work/stage/pkg.gp4 --content-id=$CONTENT_ID \
-        --files \"eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx orbiscast-daemon.elf orbiscast_audio_tap.prx\"
+        --files \"eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx orbiscast-daemon.elf orbiscast_audio_tap.prx oc_index.html oc_app.html oc_overlay.html oc_oauth.js\"
       (cd /work/stage && \$PKGT pkg_build /work/stage/pkg.gp4 /work/out)
       mv /work/out/$CONTENT_ID.pkg /work/out/OrbisCast-v$VERSION.pkg
       \$PKGT pkg_validate /work/out/OrbisCast-v$VERSION.pkg
