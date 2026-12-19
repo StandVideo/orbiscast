@@ -195,7 +195,9 @@ static void oc_plugin_notify(const char *text) {
   (void)sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
 
-static int title_is_retail_game(void) {
+static char g_title_id[32] = "";
+
+static int title_should_hook(void) {
   static union {
     struct proc_info pi;
     uint8_t pad[4096];
@@ -205,15 +207,15 @@ static int title_is_retail_game(void) {
     return 0;
   }
   const char *t = u.pi.titleid;
-  static const char *const k_prefixes[] = {
-      "CUSA", "PCAS", "PCJS", "PLJS", "PLJM", "PLAS", "PCKS", "PLKS",
-  };
-  for (size_t i = 0; i < sizeof(k_prefixes) / sizeof(k_prefixes[0]); i++) {
-    if (strncmp(t, k_prefixes[i], 4) == 0) {
-      return 1;
-    }
+  if (!t[0]) {
+    return 0;
   }
-  return 0;
+  snprintf(g_title_id, sizeof(g_title_id), "%.31s", t);
+  /* Skip PS4 system apps, system daemons, and OrbisCast itself; allow all retail games & homebrew apps. */
+  if (strncmp(t, "NPXS", 4) == 0 || strncmp(t, "Sce", 3) == 0 || strcmp(t, "ORBC00001") == 0) {
+    return 0;
+  }
+  return 1;
 }
 
 static int resolve_net_api(void) {
@@ -926,7 +928,7 @@ int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
     return 0;
   }
   s_loaded = 1;
-  if (!title_is_retail_game()) {
+  if (!title_should_hook()) {
     return 0;
   }
   void *fn_open = NULL, *fn_close = NULL, *fn_out = NULL, *fn_outs = NULL;
@@ -949,8 +951,8 @@ int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
   if (find_loaded_symbol("scePadRead", &fn_pr)) {
     install_detour(&d_pad_read, "scePadRead", fn_pr, (void *)hook_pad_read);
   }
-  oc_plugin_log("load: audio=%d/%d/%d/%d pad=%d/%d\n",
-                d_open.active, d_close.active, d_output.active, d_outputs.active,
+  oc_plugin_log("load: title=%s audio=%d/%d/%d/%d pad=%d/%d\n",
+                g_title_id, d_open.active, d_close.active, d_output.active, d_outputs.active,
                 d_pad_state.active, d_pad_read.active);
   return 0;
 }

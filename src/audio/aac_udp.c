@@ -8,9 +8,26 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
+#include <errno.h>
+#include <stdio.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+
+#ifdef ORBISCAST_PS4_NOTIFY
+static void aac_diag_log(const char *msg, int v1, int v2) {
+  FILE *f = fopen("/data/pbs/ps4/audio.txt", "a");
+  if (!f) return;
+  fprintf(f, "%s %d %d\n", msg, v1, v2);
+  fclose(f);
+}
+#else
+static void aac_diag_log(const char *msg, int v1, int v2) {
+  (void)msg;
+  (void)v1;
+  (void)v2;
+}
+#endif
 
 #ifdef ORBISCAST_HAS_VO_AACENC
 #include <cmnMemory.h>
@@ -57,7 +74,9 @@ static void enc_ensure_locked(void) {
   user_data.memflag = VO_IMF_USERMEMOPERATOR;
   user_data.memData = &memop;
 
-  if (audio_srv.api.Init(&audio_srv.handle, VO_AUDIO_CodingAAC, &user_data) != VO_ERR_NONE) {
+  VO_U32 init_rc = audio_srv.api.Init(&audio_srv.handle, VO_AUDIO_CodingAAC, &user_data);
+  if (init_rc != VO_ERR_NONE) {
+    aac_diag_log("enc_init_fail", (int)init_rc, 0);
     return;
   }
   AACENC_PARAM params;
@@ -66,7 +85,8 @@ static void enc_ensure_locked(void) {
   params.bitRate = 128000;
   params.nChannels = ORBISCAST_AUDIO_CHANNELS;
   params.adtsUsed = 0;
-  audio_srv.api.SetParam(audio_srv.handle, VO_PID_AAC_ENCPARAM, &params);
+  VO_U32 set_rc = audio_srv.api.SetParam(audio_srv.handle, VO_PID_AAC_ENCPARAM, &params);
+  aac_diag_log("enc_init_ok", (int)init_rc, (int)set_rc);
   audio_srv.enc_ready = 1;
 #endif
 }
@@ -101,8 +121,13 @@ static void feed_s16le_bytes(const uint8_t *pcm, size_t len) {
         VO_AUDIO_OUTPUTINFO out_info;
         memset(&out_info, 0, sizeof(out_info));
         audio_srv.api.SetInputData(audio_srv.handle, &in_buf);
-        if (audio_srv.api.GetOutputData(audio_srv.handle, &out_buf, &out_info) == VO_ERR_NONE &&
-            out_buf.Length > 0) {
+        static int logged_aac = 0;
+        VO_U32 enc_rc = audio_srv.api.GetOutputData(audio_srv.handle, &out_buf, &out_info);
+        if (!logged_aac) {
+          logged_aac = 1;
+          aac_diag_log("first_aac", (int)enc_rc, (int)out_buf.Length);
+        }
+        if (enc_rc == VO_ERR_NONE && out_buf.Length > 0) {
           ps4_rtmp_bridge_feed_aac(aac_out, (size_t)out_buf.Length, 0);
         }
       }
@@ -139,10 +164,15 @@ void orbiscast_audio_feed_f32le(const void *pcm_f32, size_t len) {
 static void *audio_udp_loop(void *arg) {
   (void)arg;
   uint8_t pkt[4096];
+  int logged_recv = 0;
   while (audio_srv.running) {
     ssize_t n = recv(audio_srv.fd, pkt, sizeof(pkt), 0);
     if (n <= 0) {
       continue;
+    }
+    if (!logged_recv) {
+      logged_recv = 1;
+      aac_diag_log("first_udp_recv", (int)n, ps4_rtmp_bridge_is_active());
     }
     feed_s16le_bytes(pkt, (size_t)n);
   }
@@ -168,9 +198,11 @@ int orbiscast_audio_udp_start(uint16_t port) {
   addr.sin_port = htons(port);
   inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
   if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    aac_diag_log("udp_bind_fail", (int)port, errno);
     close(fd);
     return -1;
   }
+  aac_diag_log("udp_bind_ok", (int)port, fd);
   audio_srv.fd = fd;
   audio_srv.running = 1;
   if (pthread_create(&audio_srv.thread, NULL, audio_udp_loop, NULL) != 0) {
