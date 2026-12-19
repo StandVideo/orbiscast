@@ -271,6 +271,8 @@ static void test_rtmp_bridge_standby_and_av(void) {
 
   ps4_rtmp_bridge_stop();
   ps4_rtmp_bridge_status_json(status_buf, sizeof(status_buf));
+  assert(strstr(status_buf, "\"lan_ip\":\"") != NULL);
+  assert(strstr(status_buf, "\"lan_ip\":\"127.") == NULL);
   assert(strstr(status_buf, "\"live_host\":\"\"") != NULL);
   assert(strstr(status_buf, "\"live_service\":\"\"") != NULL);
   pthread_join(th, NULL);

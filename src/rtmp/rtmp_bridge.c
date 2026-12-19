@@ -3,11 +3,14 @@
 #include "rtmp_bridge.h"
 #include "rtmp_client.h"
 
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -693,11 +696,45 @@ static void json_escape_field(const char *src, char *dst, size_t cap) {
   dst[o] = '\0';
 }
 
+static void detect_lan_ip(char *out, size_t cap) {
+  if (!out || cap == 0) {
+    return;
+  }
+  out[0] = '\0';
+  int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0) {
+    return;
+  }
+  struct sockaddr_in dst;
+  memset(&dst, 0, sizeof(dst));
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(53);
+  /* UDP connect queries the kernel route table without transmitting any packet. */
+  dst.sin_addr.s_addr = htonl(0xc0000201u);
+  if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
+    struct sockaddr_in local;
+    socklen_t len = (socklen_t)sizeof(local);
+    memset(&local, 0, sizeof(local));
+    if (getsockname(fd, (struct sockaddr *)&local, &len) == 0 &&
+        local.sin_family == AF_INET) {
+      uint32_t ip = ntohl(local.sin_addr.s_addr);
+      if (ip != 0u && (ip >> 24) != 127u) {
+        if (!inet_ntop(AF_INET, &local.sin_addr, out, (socklen_t)cap)) {
+          out[0] = '\0';
+        }
+      }
+    }
+  }
+  close(fd);
+}
+
 #ifndef ORBISCAST_VERSION
 #define ORBISCAST_VERSION "dev"
 #endif
 
 size_t ps4_rtmp_bridge_status_json(char *out, size_t cap) {
+  char lan_ip[INET_ADDRSTRLEN] = {0};
+  detect_lan_ip(lan_ip, sizeof(lan_ip));
   pthread_mutex_lock(&bridge.lock);
   load_saved_config_locked();
   uint64_t uptime_s = (bridge.connected && bridge.started_ms > 0) ? (mono_ms() - bridge.started_ms) / 1000u : 0;
@@ -714,7 +751,7 @@ size_t ps4_rtmp_bridge_status_json(char *out, size_t cap) {
   int n = snprintf(out,
                    cap,
                    "{\"active\":%s,\"connected\":%s,\"configured\":%s,\"standby\":%s,"
-                   "\"version\":\"%s\",\"live_host\":\"%s\",\"live_service\":\"%s\","
+                   "\"version\":\"%s\",\"lan_ip\":\"%s\",\"live_host\":\"%s\",\"live_service\":\"%s\","
                    "\"uptime_s\":%llu,\"kbps\":%llu,\"reconnects\":%u,"
                    "\"frames_sent\":%llu,\"audio_sent\":%llu,"
                    "\"frames_dropped\":%llu,\"bytes_sent\":%llu,\"last_error\":%d}",
@@ -723,6 +760,7 @@ size_t ps4_rtmp_bridge_status_json(char *out, size_t cap) {
                    bridge.saved_url[0] != '\0' ? "true" : "false",
                    bridge.standby ? "true" : "false",
                    ORBISCAST_VERSION,
+                   lan_ip,
                    live_host,
                    live_service,
                    (unsigned long long)uptime_s,
