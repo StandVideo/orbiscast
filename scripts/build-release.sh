@@ -36,7 +36,7 @@ cp "$ROOT"/src/rtmp/*.h "$ROOT"/src/rtmp/*.c "$TMP_STAGE/payload/src/ps4_stream/
 cp "$ROOT"/src/audio/*.h "$ROOT"/src/audio/*.c "$TMP_STAGE/payload/src/ps4_stream/"
 sed -i.bak 's|\.\./rtmp/rtmp_bridge\.h|rtmp_bridge.h|g' "$TMP_STAGE/payload/src/ps4_stream/aac_udp.c" && rm -f "$TMP_STAGE/payload/src/ps4_stream/aac_udp.c.bak"
 cp "$ROOT/plugin/orbiscast_audio_tap.c" "$TMP_STAGE/plugin/"
-cp "$ROOT/launcher/main.c" "$TMP_STAGE/launcher/"
+cp "$ROOT/launcher/main.c" "$ROOT/launcher/xmb_gfx.h" "$TMP_STAGE/launcher/"
 cp "$ROOT/assets/icon0.png" "$ROOT/assets/pic1.png" "$TMP_STAGE/assets/"
 
 python3 - "$TMP_STAGE/payload/src/common/http/server.c" \
@@ -410,6 +410,16 @@ rtmp_routes = route_anchor + """
     reply(fd, "application/json", "{\\"ok\\":true}", 11);
   } else if (!strcmp(method, "GET") && (!strcmp(path, "/app") || !strncmp(path, "/app?", 5))) {
     oc_reply_web(fd, "/data/orbiscast/web/app.html", "text/html; charset=utf-8", OC_APP_HTML, sizeof(OC_APP_HTML) - 1);
+  } else if (!strcmp(method, "GET") && !strcmp(path, "/oc/enter")) {
+    char ev[16] = "circle";
+    FILE *ef = fopen("/data/GoldHEN/orbiscast_enter", "rb");
+    if (ef) {
+      size_t en = fread(ev, 1, sizeof(ev) - 1, ef);
+      fclose(ef);
+      ev[en] = '\\0';
+    }
+    const char *resp = strstr(ev, "cross") ? "{\\"enter\\":\\"cross\\"}" : "{\\"enter\\":\\"circle\\"}";
+    reply(fd, "application/json", resp, strlen(resp));
   } else if (!strcmp(method, "GET") && !strcmp(path, "/oc/oauth.js")) {
     oc_reply_web(fd, "/data/orbiscast/web/oauth.js", "text/javascript; charset=utf-8", OC_OAUTH_JS, sizeof(OC_OAUTH_JS) - 1);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/oc/settings")) {
@@ -807,7 +817,7 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets web | ss
         -c /work/launcher/main.c -o /work/out/launcher.o
       ld.lld -m elf_x86_64 -pie --script \$TC/link.x --eh-frame-hdr \
         -L\$TC/lib /work/out/launcher.o \$TC/lib/crt1.o \
-        -lc -lkernel -lSceNet -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog -lSceMsgDialog -lSceVideoOut \
+        -lc -lkernel -lSceNet -lScePad -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog -lSceMsgDialog -lSceVideoOut \
         -o /work/out/launcher.elf
       \$TC/bin/linux/create-fself -in /work/out/launcher.elf --out /work/out/launcher.oelf --eboot /work/stage/eboot.bin --paid 0x3800000000000011
 

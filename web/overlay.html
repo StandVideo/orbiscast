@@ -76,14 +76,19 @@ html,body{margin:0;height:100%;overflow:hidden;background:#08090A;color:#F7F8F8;
   var $ = function(id){ return document.getElementById(id); };
   var status = {}, cfg = {}, rec = {}, settings = {}, item = 0, busy = false, closing = false, noteTimer = null;
 
-  var enterCross = /[?&]enter=cross(?:&|$)/.test(location.search);
   var ICON_CIRCLE = '<svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="16" fill="#1F2023"/><circle cx="17" cy="17" r="7" fill="none" stroke="#D0D6E0" stroke-width="2.4"/></svg>';
   var ICON_CROSS = '<svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="16" fill="#1F2023"/><path d="M11 11 L23 23 M23 11 L11 23" stroke="#D0D6E0" stroke-width="2.4" stroke-linecap="round"/></svg>';
-  var enterIcon = enterCross ? ICON_CROSS : ICON_CIRCLE;
-  var cancelIcon = enterCross ? ICON_CIRCLE : ICON_CROSS;
-  $('btn-sel').innerHTML = enterIcon + 'Select';
-  $('btn-back').innerHTML = cancelIcon + 'Back to game';
-  $('btn-save').innerHTML = cancelIcon + 'Save';
+  function applyEnterIcons(isCross){
+    var enterIcon = isCross ? ICON_CROSS : ICON_CIRCLE;
+    var cancelIcon = isCross ? ICON_CIRCLE : ICON_CROSS;
+    $('btn-sel').innerHTML = enterIcon + 'Select';
+    $('btn-back').innerHTML = cancelIcon + 'Back to game';
+    $('btn-save').innerHTML = cancelIcon + 'Save';
+  }
+  applyEnterIcons(/[?&]enter=cross(?:&|$)/.test(location.search));
+  fetch('/oc/enter', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+    if(j && j.enter) applyEnterIcons(j.enter === 'cross');
+  }).catch(function(){});
 
   function clock(s){ s = s|0; var m = Math.floor(s%3600/60), x = s%60; return Math.floor(s/3600) + ':' + (m < 10 ? '0' : '') + m + ':' + (x < 10 ? '0' : '') + x; }
   function getJSON(p){ return fetch(p, {cache:'no-store'}).then(function(r){ return r.json(); }); }

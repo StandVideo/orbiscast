@@ -375,12 +375,14 @@ static void handle_open_overlay(void) {
     (void)p_sys_param_int(1000, &enter_assign);
   }
 
-  char overlay_url[96];
-  snprintf(overlay_url,
-           sizeof(overlay_url),
-           "http://127.0.0.1:%u/overlay?enter=%s",
-           (unsigned)port,
-           enter_assign == 1 ? "cross" : "circle");
+  int efd = sceKernelOpen("/data/GoldHEN/orbiscast_enter", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (efd >= 0) {
+    const char *ev = (enter_assign == 1) ? "cross" : "circle";
+    (void)sceKernelWrite(efd, ev, strlen(ev));
+    sceKernelClose(efd);
+  }
+  char overlay_url[64];
+  snprintf(overlay_url, sizeof(overlay_url), "http://127.0.0.1:%u/overlay", (unsigned)port);
 
   oc_web_dialog_param_t param;
   memset(&param, 0, sizeof(param));
