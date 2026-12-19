@@ -20,6 +20,7 @@
 #define ORBISCAST_TRIGGER_OVERLAY "/data/GoldHEN/orbiscast_trigger_overlay"
 #define ORBISCAST_TRIGGER_TOGGLE "/data/GoldHEN/orbiscast_trigger_toggle"
 #define ORBISCAST_TRIGGER_CLOSE "/data/GoldHEN/orbiscast_trigger_close"
+#define ORBISCAST_OVERLAY_ALIVE "/data/GoldHEN/orbiscast_overlay_alive"
 #define ORBISCAST_HTTP_PORT_BASE 7520
 #define ORBISCAST_HTTP_PORT_SCAN 10
 #define ORBISCAST_UDP_PORT 7521
@@ -87,6 +88,16 @@ typedef int (*dlg_close_fn)(void);
 typedef int (*dlg_term_fn)(void);
 typedef int (*user_init_fn)(int32_t *);
 typedef int (*sys_param_int_fn)(int32_t, int32_t *);
+typedef struct {
+  int32_t event_num;
+  uint8_t is_system_ui_overlaid;
+  uint8_t is_in_background_execution;
+  uint8_t is_cpu_mode_7cpu_normal;
+  uint8_t is_game_live_streaming_on_air;
+  uint8_t is_out_of_vr_play_area;
+  uint8_t pad[119];
+} oc_sys_status_t;
+typedef int (*sys_get_status_fn)(oc_sys_status_t *);
 
 static int find_loaded_symbol(const char *sym, void **out_addr);
 
@@ -396,30 +407,66 @@ static void handle_open_overlay(void) {
   param.user_id = user_id;
   param.url = overlay_url;
 
+  sys_get_status_fn p_sys_get_status = NULL;
+  if (!find_loaded_symbol("sceSystemServiceGetStatus", (void **)&p_sys_get_status)) {
+    int32_t m_ss2 = sceKernelLoadStartModule("libSceSystemService.sprx", 0, NULL, 0, NULL, NULL);
+    if (m_ss2 >= 0) {
+      (void)sceKernelDlsym(m_ss2, "sceSystemServiceGetStatus", (void **)&p_sys_get_status);
+    }
+  }
+
+  (void)sceKernelUnlink(ORBISCAST_TRIGGER_CLOSE);
+  (void)sceKernelUnlink(ORBISCAST_OVERLAY_ALIVE);
   int open_rc = p_wb_open(&param);
   oc_plugin_log("overlay: cd=0x%08x init=0x%08x user=0x%08x open=0x%08x url=%s\n",
                 (unsigned)cd_rc, (unsigned)init_rc, (unsigned)user_id, (unsigned)open_rc, overlay_url);
   if (open_rc >= 0) {
-    (void)sceKernelUnlink(ORBISCAST_TRIGGER_CLOSE);
     int st = ORBIS_COMMON_DIALOG_STATUS_RUNNING;
     int close_requested = 0;
+    int bg_abort = 0;
+    int watchdog_abort = 0;
+    int page_loaded = 0;
+    uint64_t opened_us = sceKernelGetProcessTime();
     while (g_running && (st = p_wb_status()) == ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
       if (sceKernelUnlink(ORBISCAST_TRIGGER_CLOSE) == 0) {
         close_requested = 1;
         break;
       }
+      if (p_sys_get_status) {
+        oc_sys_status_t ss;
+        memset(&ss, 0, sizeof(ss));
+        if (p_sys_get_status(&ss) == 0 && ss.is_in_background_execution) {
+          bg_abort = 1;
+          break;
+        }
+      }
+      if (!page_loaded) {
+        int afd = sceKernelOpen(ORBISCAST_OVERLAY_ALIVE, 0, 0);
+        if (afd >= 0) {
+          sceKernelClose(afd);
+          page_loaded = 1;
+        } else if (sceKernelGetProcessTime() - opened_us > 3500000ULL) {
+          /* Dialog opened but never loaded /overlay: this title can't composite WebBrowserDialog.
+           * Close immediately so SceShellUI never deadlocks if the user closes the game from Home. */
+          watchdog_abort = 1;
+          break;
+        }
+      }
       sceKernelUsleep(50000);
     }
     int close_rc = p_wb_close ? p_wb_close() : 0;
-    if (close_requested && p_wb_close) {
+    if ((close_requested || bg_abort || watchdog_abort) && p_wb_close) {
       for (int i = 0; i < 40 && g_running && p_wb_status() == ORBIS_COMMON_DIALOG_STATUS_RUNNING; i++) {
         sceKernelUsleep(50000);
       }
     }
-    oc_plugin_log("overlay: finished status=%d remote_close=%d close=0x%08x\n",
-                  st, close_requested, (unsigned)close_rc);
+    oc_plugin_log("overlay: finished status=%d remote_close=%d bg=%d watchdog=%d close=0x%08x\n",
+                  st, close_requested, bg_abort, watchdog_abort, (unsigned)close_rc);
+    if (watchdog_abort) {
+      oc_plugin_notify("OrbisCast · This game can't show the quick menu. Hold L1+R1+L3 to go live.");
+    }
   } else {
-    oc_plugin_notify("OrbisCast · This game can't show the quick menu. Use Web Studio on your phone.");
+    oc_plugin_notify("OrbisCast · This game can't show the quick menu. Hold L1+R1+L3 to go live.");
   }
   (void)p_wb_term();
   g_cooldown_until_us = sceKernelGetProcessTime() + COOLDOWN_US;

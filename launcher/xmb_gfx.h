@@ -455,7 +455,10 @@ enum {
   XMB_FONT_REG_22 = 3,
   XMB_FONT_REG_20 = 4,
   XMB_FONT_REG_16 = 5,
-  XMB_FONT_COUNT = 6
+  XMB_FONT_SB_40 = 6,
+  XMB_FONT_SB_36 = 7,
+  XMB_FONT_SB_64 = 8,
+  XMB_FONT_COUNT = 9
 };
 
 #define XMB_GLYPH_MAX 104
@@ -559,6 +562,9 @@ static int xmb_fonts_init(xmb_fonts_t *ft, const char *reg_path, const char *sb_
       {XMB_FONT_REG_22, 0, 22.0f},
       {XMB_FONT_REG_20, 0, 20.0f},
       {XMB_FONT_REG_16, 0, 16.0f},
+      {XMB_FONT_SB_40, 1, 40.0f},
+      {XMB_FONT_SB_36, 1, 36.0f},
+      {XMB_FONT_SB_64, 1, 64.0f},
   };
   for (int i = 0; i < XMB_FONT_COUNT; i++) {
     const unsigned char *ttf = specs[i].semibold ? ft->sb_ttf : ft->reg_ttf;
@@ -609,9 +615,22 @@ static float xmb_measure_text(const xmb_fonts_t *ft, int font_id, const char *te
   return w;
 }
 
+static float xmb_measure_text_tracked(const xmb_fonts_t *ft, int font_id, const char *text, float tracking) {
+  if (!ft || !ft->ready || !text) return 0.0f;
+  const xmb_font_face_t *face = &ft->faces[font_id];
+  float w = 0.0f;
+  const char *p = text;
+  while (*p) {
+    uint32_t cp = xmb_utf8_next(&p);
+    w += xmb_find_glyph(face, cp)->adv + (*p ? tracking : 0.0f);
+  }
+  return w;
+}
+
 /* Draw anti-aliased UTF-8 text; y is the TOP of the text box (baseline = y + ascent). */
-static void xmb_draw_text(uint32_t *fb, const xmb_fonts_t *ft, int font_id,
-                          float x, float y, uint32_t col, const char *text, float max_w) {
+static void xmb_draw_text_tracked(uint32_t *fb, const xmb_fonts_t *ft, int font_id,
+                                  float x, float y, uint32_t col, const char *text,
+                                  float max_w, float tracking) {
   if (!ft || !ft->ready || !text) return;
   const xmb_font_face_t *face = &ft->faces[font_id];
   uint8_t ca = (uint8_t)((col >> 24) & 0xFFu);
@@ -645,8 +664,13 @@ static void xmb_draw_text(uint32_t *fb, const xmb_fonts_t *ft, int font_id,
         }
       }
     }
-    pen_x += g->adv;
+    pen_x += g->adv + tracking;
   }
+}
+
+static void xmb_draw_text(uint32_t *fb, const xmb_fonts_t *ft, int font_id,
+                          float x, float y, uint32_t col, const char *text, float max_w) {
+  xmb_draw_text_tracked(fb, ft, font_id, x, y, col, text, max_w, 0.0f);
 }
 
 /* ============================================================================

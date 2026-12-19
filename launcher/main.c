@@ -12,8 +12,12 @@
 #include <unistd.h>
 
 #include <orbis/CommonDialog.h>
+#include <orbis/Http.h>
+#include <orbis/ImeDialog.h>
 #include <orbis/MsgDialog.h>
+#include <orbis/Net.h>
 #include <orbis/Pad.h>
+#include <orbis/Ssl.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
@@ -21,6 +25,14 @@
 #include <orbis/libkernel.h>
 
 #include "xmb_ui.h"
+
+#define OC_TWITCH_CLIENT_ID "npgqf9b5ajt2lm98fa1a1oan8a11ba"
+#ifndef ORBISCAST_GOOGLE_CLIENT_ID
+#define ORBISCAST_GOOGLE_CLIENT_ID ""
+#endif
+#ifndef ORBISCAST_GOOGLE_CLIENT_SECRET
+#define ORBISCAST_GOOGLE_CLIENT_SECRET ""
+#endif
 
 #define OC_VIDEO_WIDTH 1920
 #define OC_VIDEO_HEIGHT 1080
@@ -359,6 +371,198 @@ static void json_get_str(const char *j, const char *key, char *out, size_t cap) 
   out[i] = '\0';
 }
 
+static int http_post_body(uint16_t port, const char *path, const char *ctype,
+                          const char *body, char *out, size_t cap) {
+  if (out && cap) out[0] = '\0';
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  struct timeval tv = {.tv_sec = 2, .tv_usec = 0};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  struct sockaddr_in dst;
+  memset(&dst, 0, sizeof(dst));
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(port);
+  dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) < 0) {
+    close(fd);
+    return -1;
+  }
+  size_t blen = body ? strlen(body) : 0;
+  char hdr[512];
+  int hn = snprintf(hdr, sizeof(hdr),
+                    "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: %s\r\n"
+                    "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+                    path, ctype ? ctype : "text/plain", blen);
+  if (hn > 0) (void)send(fd, hdr, (size_t)hn, 0);
+  if (blen > 0) (void)send(fd, body, blen, 0);
+  size_t total = 0;
+  if (out && cap > 1) {
+    ssize_t r;
+    while (total + 1 < cap && (r = recv(fd, out + total, cap - 1 - total, 0)) > 0) {
+      total += (size_t)r;
+    }
+    out[total] = '\0';
+  }
+  close(fd);
+  return 0;
+}
+
+/* Native PS4 HTTPS client using libSceHttp + libSceSsl */
+static int g_net_pool = -1;
+static int g_ssl_ctx = -1;
+static int g_http_ctx = -1;
+static int g_http_tpl = -1;
+
+static int oc_ssl_cb(int libssl_id, unsigned int verify_err, void *const ssl_cert[], int cert_num, void *user_arg) {
+  (void)libssl_id;
+  (void)verify_err;
+  (void)ssl_cert;
+  (void)cert_num;
+  (void)user_arg;
+  return 0;
+}
+
+static int oc_https_init(void) {
+  if (g_http_tpl >= 0) return 0;
+  (void)sceNetInit();
+  g_net_pool = sceNetPoolCreate("oc_https", 64 * 1024, 0);
+  if (g_net_pool < 0) return -1;
+  g_ssl_ctx = sceSslInit(128 * 1024);
+  if (g_ssl_ctx < 0) return -1;
+  g_http_ctx = sceHttpInit(g_net_pool, g_ssl_ctx, 128 * 1024);
+  if (g_http_ctx < 0) return -1;
+  g_http_tpl = sceHttpCreateTemplate(g_http_ctx, "OrbisCast/" ORBISCAST_VERSION, ORBIS_HTTP_VERSION_1_1, 1);
+  if (g_http_tpl < 0) return -1;
+  (void)sceHttpsSetSslCallback(g_http_tpl, (OrbisHttpsCallback)oc_ssl_cb, NULL);
+  (void)sceHttpSetConnectTimeOut(g_http_tpl, 10 * 1000 * 1000);
+  return 0;
+}
+
+static int oc_https_request(const char *method, const char *url, const char *ctype,
+                            const char *bearer, const char *client_id,
+                            const char *body, char *out, size_t cap, int *out_status) {
+  if (out && cap) out[0] = '\0';
+  if (out_status) *out_status = 0;
+  if (oc_https_init() != 0) return -1;
+
+  int conn = sceHttpCreateConnectionWithURL(g_http_tpl, url, false);
+  if (conn < 0) return -1;
+  size_t blen = body ? strlen(body) : 0;
+  int req = sceHttpCreateRequestWithURL2(conn, method, url, (uint64_t)blen);
+  if (req < 0) {
+    sceHttpDeleteConnection(conn);
+    return -1;
+  }
+  if (ctype) {
+    (void)sceHttpAddRequestHeader(req, "Content-Type", ctype, 0);
+  }
+  if (bearer && bearer[0]) {
+    char auth[256];
+    snprintf(auth, sizeof(auth), "Bearer %s", bearer);
+    (void)sceHttpAddRequestHeader(req, "Authorization", auth, 0);
+  }
+  if (client_id && client_id[0]) {
+    (void)sceHttpAddRequestHeader(req, "Client-Id", client_id, 0);
+  }
+  int rc = sceHttpSendRequest(req, blen > 0 ? body : NULL, blen);
+  if (rc < 0) {
+    sceHttpDeleteRequest(req);
+    sceHttpDeleteConnection(conn);
+    return -1;
+  }
+  int32_t st = 0;
+  (void)sceHttpGetStatusCode(req, &st);
+  if (out_status) *out_status = (int)st;
+  size_t total = 0;
+  if (out && cap > 1) {
+    int r;
+    while (total + 1 < cap && (r = sceHttpReadData(req, out + total, (uint32_t)(cap - 1 - total))) > 0) {
+      total += (size_t)r;
+    }
+    out[total] = '\0';
+  }
+  sceHttpDeleteRequest(req);
+  sceHttpDeleteConnection(conn);
+  return 0;
+}
+
+static void json_escape_str(const char *src, char *dst, size_t cap) {
+  size_t o = 0;
+  for (size_t i = 0; src && src[i] && o + 2 < cap; i++) {
+    char c = src[i];
+    if (c == '"' || c == '\\') {
+      dst[o++] = '\\';
+      dst[o++] = c;
+    } else if ((unsigned char)c >= 0x20) {
+      dst[o++] = c;
+    }
+  }
+  dst[o] = '\0';
+}
+
+/* Extract nested JSON string inside an object key, e.g. "twitch":{...,"login":"foo"} */
+static void json_get_nested_str(const char *j, const char *obj_key, const char *sub_key, char *out, size_t cap) {
+  if (!out || cap == 0) return;
+  out[0] = '\0';
+  char pat[64];
+  snprintf(pat, sizeof(pat), "\"%s\":{", obj_key);
+  const char *p = strstr(j, pat);
+  if (!p) return;
+  const char *end = strchr(p, '}');
+  if (!end) return;
+  size_t len = (size_t)(end - p + 1);
+  if (len >= 1024) len = 1023;
+  char sub[1024];
+  memcpy(sub, p, len);
+  sub[len] = '\0';
+  json_get_str(sub, sub_key, out, cap);
+}
+
+/* Native PS4 On-Screen Keyboard (SceImeDialog) using UTF-16LE buffer */
+static int oc_ime_prompt(int32_t user_id, const char *title_ascii, const char *ph_ascii,
+                         int is_password, char *out, size_t out_cap, const uint32_t *ram_fb) {
+  (void)sceSysmoduleLoadModule(ORBIS_SYSMODULE_IME_DIALOG);
+  uint16_t title16[64], ph16[64], buf16[256];
+  memset(title16, 0, sizeof(title16));
+  memset(ph16, 0, sizeof(ph16));
+  memset(buf16, 0, sizeof(buf16));
+  for (size_t i = 0; title_ascii && title_ascii[i] && i + 1 < 64; i++) title16[i] = (uint8_t)title_ascii[i];
+  for (size_t i = 0; ph_ascii && ph_ascii[i] && i + 1 < 64; i++) ph16[i] = (uint8_t)ph_ascii[i];
+
+  OrbisImeDialogSetting s;
+  memset(&s, 0, sizeof(s));
+  s.userId = (uint32_t)user_id;
+  s.type = ORBIS_TYPE_BASIC_LATIN;
+  s.enterLabel = ORBIS_BUTTON_LABEL_DEFAULT;
+  s.option = is_password ? 0x00000002u /* PASSWORD */ : 0u;
+  s.maxTextLength = 250;
+  s.inputTextBuffer = (wchar_t *)buf16;
+  s.posx = 1920.0f * 0.5f;
+  s.posy = 1080.0f * 0.5f;
+  s.horizontalAlignment = ORBIS_H_CENTER;
+  s.verticalAlignment = ORBIS_V_CENTER;
+  s.placeholder = (const wchar_t *)ph16;
+  s.title = (const wchar_t *)title16;
+
+  if (sceImeDialogInit(&s, NULL) < 0) return -1;
+  while (sceImeDialogGetStatus() == ORBIS_DIALOG_STATUS_RUNNING) {
+    video_present_ram(ram_fb);
+  }
+  OrbisDialogResult res;
+  memset(&res, 0, sizeof(res));
+  (void)sceImeDialogGetResult(&res);
+  (void)sceImeDialogTerm();
+
+  if (res.endstatus != ORBIS_DIALOG_OK) return 0;
+  size_t o = 0;
+  for (size_t i = 0; i < 255 && buf16[i] && o + 1 < out_cap; i++) {
+    if (buf16[i] < 0x80) out[o++] = (char)buf16[i];
+  }
+  out[o] = '\0';
+  return o > 0 ? 1 : 0;
+}
+
 static void poll_daemon(uint16_t port, oc_state_t *st) {
   char buf[4096];
   if (http_request(port, "GET", "/rtmp/status", buf, sizeof(buf)) == 0) {
@@ -387,6 +591,9 @@ static void poll_daemon(uint16_t port, oc_state_t *st) {
   }
   if (http_request(port, "GET", "/oc/settings", buf, sizeof(buf)) == 0) {
     json_get_str(buf, "dest", st->dest, sizeof(st->dest));
+    json_get_nested_str(buf, "twitch", "login", st->twitch_login, sizeof(st->twitch_login));
+    json_get_nested_str(buf, "twitch", "id", st->twitch_id, sizeof(st->twitch_id));
+    json_get_nested_str(buf, "youtube", "name", st->youtube_name, sizeof(st->youtube_name));
   }
   if (http_request(port, "GET", "/recordings", buf, sizeof(buf)) == 0) {
     int count = 0;
@@ -433,6 +640,301 @@ static void *poller_main(void *arg) {
     }
   }
   return NULL;
+}
+
+/* Native OAuth Device Code sign-in worker (YouTube & Twitch) */
+typedef struct {
+  pthread_mutex_t mu;
+  int active;
+  int is_youtube;
+  volatile int cancel;
+  uint16_t port;
+  oc_poller_t *poller;
+  char title[64];
+  char url[128];
+  char code[64];
+  char wait_msg[128];
+  int done;
+  char done_toast[160];
+} oc_signin_t;
+
+static void strip_url_prefix(const char *raw, char *out, size_t cap) {
+  const char *p = raw;
+  if (strncmp(p, "https://", 8) == 0) p += 8;
+  else if (strncmp(p, "http://", 7) == 0) p += 7;
+  if (strncmp(p, "www.", 4) == 0) p += 4;
+  size_t i = 0;
+  while (p[i] && p[i] != '?' && i + 1 < cap) {
+    out[i] = p[i];
+    i++;
+  }
+  out[i] = '\0';
+}
+
+static void *signin_worker(void *arg) {
+  oc_signin_t *si = (oc_signin_t *)arg;
+  char body[512];
+  char resp[16384];
+  int st = 0;
+  const char *dev_url = si->is_youtube ? "https://oauth2.googleapis.com/device/code"
+                                       : "https://id.twitch.tv/oauth2/device";
+  const char *tok_url = si->is_youtube ? "https://oauth2.googleapis.com/token"
+                                       : "https://id.twitch.tv/oauth2/token";
+
+  if (si->is_youtube) {
+    snprintf(body, sizeof(body),
+             "client_id=%s&scope=https%%3A%%2F%%2Fwww.googleapis.com%%2Fauth%%2Fyoutube.readonly",
+             ORBISCAST_GOOGLE_CLIENT_ID);
+  } else {
+    snprintf(body, sizeof(body),
+             "client_id=%s&scopes=channel%%3Aread%%3Astream_key%%20channel%%3Amanage%%3Abroadcast%%20clips%%3Aedit%%20user%%3Awrite%%3Achat",
+             OC_TWITCH_CLIENT_ID);
+  }
+
+  if (oc_https_request("POST", dev_url, "application/x-www-form-urlencoded", NULL, NULL,
+                       body, resp, sizeof(resp), &st) != 0) {
+    pthread_mutex_lock(&si->mu);
+    snprintf(si->done_toast, sizeof(si->done_toast), "Couldn't reach %s. Check your PS4 internet connection.",
+             si->is_youtube ? "Google" : "Twitch");
+    si->done = 1;
+    pthread_mutex_unlock(&si->mu);
+    return NULL;
+  }
+
+  char dev_code[256], user_code[64], vurl[256];
+  json_get_str(resp, "device_code", dev_code, sizeof(dev_code));
+  json_get_str(resp, "user_code", user_code, sizeof(user_code));
+  json_get_str(resp, "verification_url", vurl, sizeof(vurl));
+  if (!vurl[0]) json_get_str(resp, "verification_uri", vurl, sizeof(vurl));
+  uint64_t interval = json_get_u64(resp, "interval", 5);
+  uint64_t expires = json_get_u64(resp, "expires_in", 600);
+  if (interval < 2) interval = 5;
+  if (!dev_code[0] || !user_code[0] || !vurl[0]) {
+    pthread_mutex_lock(&si->mu);
+    snprintf(si->done_toast, sizeof(si->done_toast), "Couldn't get a sign-in code. Try again.");
+    si->done = 1;
+    pthread_mutex_unlock(&si->mu);
+    return NULL;
+  }
+
+  char disp_url[128];
+  strip_url_prefix(vurl, disp_url, sizeof(disp_url));
+  pthread_mutex_lock(&si->mu);
+  snprintf(si->url, sizeof(si->url), "%s", disp_url);
+  snprintf(si->code, sizeof(si->code), "%s", user_code);
+  snprintf(si->wait_msg, sizeof(si->wait_msg), "Waiting for you to approve\xe2\x80\xa6");
+  pthread_mutex_unlock(&si->mu);
+
+  uint64_t deadline = oc_now_ms() + expires * 1000ULL;
+  char access_tok[512] = "";
+  char refresh_tok[512] = "";
+
+  while (!si->cancel && oc_now_ms() < deadline) {
+    for (uint64_t w = 0; w < interval * 20ULL && !si->cancel; w++) usleep(50000);
+    if (si->cancel) break;
+
+    if (si->is_youtube) {
+      snprintf(body, sizeof(body),
+               "client_id=%s&client_secret=%s&device_code=%s&grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Adevice_code",
+               ORBISCAST_GOOGLE_CLIENT_ID, ORBISCAST_GOOGLE_CLIENT_SECRET, dev_code);
+    } else {
+      snprintf(body, sizeof(body),
+               "client_id=%s&device_code=%s&grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Adevice_code",
+               OC_TWITCH_CLIENT_ID, dev_code);
+    }
+    if (oc_https_request("POST", tok_url, "application/x-www-form-urlencoded", NULL, NULL,
+                         body, resp, sizeof(resp), &st) != 0) {
+      continue;
+    }
+    json_get_str(resp, "access_token", access_tok, sizeof(access_tok));
+    if (access_tok[0]) {
+      json_get_str(resp, "refresh_token", refresh_tok, sizeof(refresh_tok));
+      break;
+    }
+    char err[64];
+    json_get_str(resp, "error", err, sizeof(err));
+    if (!err[0]) json_get_str(resp, "message", err, sizeof(err));
+    if (strcmp(err, "slow_down") == 0) {
+      interval += 5;
+      continue;
+    }
+    if (strcmp(err, "authorization_pending") == 0) {
+      continue;
+    }
+    pthread_mutex_lock(&si->mu);
+    snprintf(si->done_toast, sizeof(si->done_toast), "%s",
+             (strcmp(err, "access_denied") == 0 || strcmp(err, "authorization_denied") == 0)
+                 ? "Sign-in was declined."
+                 : "The code expired. Sign in again to get a new one.");
+    si->done = 1;
+    pthread_mutex_unlock(&si->mu);
+    return NULL;
+  }
+
+  if (si->cancel) {
+    pthread_mutex_lock(&si->mu);
+    si->done_toast[0] = '\0';
+    si->done = 1;
+    pthread_mutex_unlock(&si->mu);
+    return NULL;
+  }
+  if (!access_tok[0]) {
+    pthread_mutex_lock(&si->mu);
+    snprintf(si->done_toast, sizeof(si->done_toast), "The code expired. Sign in again to get a new one.");
+    si->done = 1;
+    pthread_mutex_unlock(&si->mu);
+    return NULL;
+  }
+
+  char rtmp_url[512] = "";
+  char settings_json[1024] = "";
+  char acct_name[96] = "";
+
+  if (si->is_youtube) {
+    if (oc_https_request("GET", "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
+                         NULL, access_tok, NULL, NULL, resp, sizeof(resp), &st) != 0 ||
+        st < 200 || st >= 300) {
+      pthread_mutex_lock(&si->mu);
+      snprintf(si->done_toast, sizeof(si->done_toast), "Couldn't read your YouTube channel.");
+      si->done = 1;
+      pthread_mutex_unlock(&si->mu);
+      return NULL;
+    }
+    json_get_str(resp, "title", acct_name, sizeof(acct_name));
+    if (!acct_name[0]) {
+      pthread_mutex_lock(&si->mu);
+      snprintf(si->done_toast, sizeof(si->done_toast), "This Google account has no YouTube channel.");
+      si->done = 1;
+      pthread_mutex_unlock(&si->mu);
+      return NULL;
+    }
+    if (oc_https_request("GET", "https://www.googleapis.com/youtube/v3/liveStreams?part=snippet,cdn&mine=true&maxResults=50",
+                         NULL, access_tok, NULL, NULL, resp, sizeof(resp), &st) != 0 ||
+        st < 200 || st >= 300) {
+      pthread_mutex_lock(&si->mu);
+      snprintf(si->done_toast, sizeof(si->done_toast),
+               strstr(resp, "liveStreamingNotEnabled")
+                   ? "Live streaming isn't enabled on this YouTube channel."
+                   : "Couldn't read your YouTube stream key.");
+      si->done = 1;
+      pthread_mutex_unlock(&si->mu);
+      return NULL;
+    }
+    char ing_addr[256] = "", stream_name[256] = "";
+    const char *pick = strstr(resp, "\"Default stream key\"");
+    if (!pick) pick = resp;
+    json_get_str(pick, "ingestionAddress", ing_addr, sizeof(ing_addr));
+    json_get_str(pick, "streamName", stream_name, sizeof(stream_name));
+    if (!ing_addr[0] || !stream_name[0]) {
+      json_get_str(resp, "ingestionAddress", ing_addr, sizeof(ing_addr));
+      json_get_str(resp, "streamName", stream_name, sizeof(stream_name));
+    }
+    if (!ing_addr[0] || !stream_name[0]) {
+      pthread_mutex_lock(&si->mu);
+      snprintf(si->done_toast, sizeof(si->done_toast),
+               "No stream key yet. Open YouTube Studio Go live once, then sign in again.");
+      si->done = 1;
+      pthread_mutex_unlock(&si->mu);
+      return NULL;
+    }
+    snprintf(rtmp_url, sizeof(rtmp_url), "%s/%s", ing_addr, stream_name);
+    char esc_name[192];
+    json_escape_str(acct_name, esc_name, sizeof(esc_name));
+    snprintf(settings_json, sizeof(settings_json), "{\"dest\":\"YouTube\",\"youtube\":{\"name\":\"%s\"}}", esc_name);
+  } else {
+    if (oc_https_request("GET", "https://api.twitch.tv/helix/users",
+                         NULL, access_tok, OC_TWITCH_CLIENT_ID, NULL, resp, sizeof(resp), &st) != 0 ||
+        st < 200 || st >= 300) {
+      pthread_mutex_lock(&si->mu);
+      snprintf(si->done_toast, sizeof(si->done_toast), "Couldn't read your Twitch account.");
+      si->done = 1;
+      pthread_mutex_unlock(&si->mu);
+      return NULL;
+    }
+    char tw_id[64] = "", tw_login[64] = "";
+    json_get_str(resp, "id", tw_id, sizeof(tw_id));
+    json_get_str(resp, "login", tw_login, sizeof(tw_login));
+    if (!tw_id[0] || !tw_login[0]) {
+      pthread_mutex_lock(&si->mu);
+      snprintf(si->done_toast, sizeof(si->done_toast), "Couldn't read your Twitch account.");
+      si->done = 1;
+      pthread_mutex_unlock(&si->mu);
+      return NULL;
+    }
+    char key_url[160];
+    snprintf(key_url, sizeof(key_url), "https://api.twitch.tv/helix/streams/key?broadcaster_id=%s", tw_id);
+    if (oc_https_request("GET", key_url, NULL, access_tok, OC_TWITCH_CLIENT_ID, NULL, resp, sizeof(resp), &st) != 0 ||
+        st < 200 || st >= 300) {
+      pthread_mutex_lock(&si->mu);
+      snprintf(si->done_toast, sizeof(si->done_toast), "Couldn't read your Twitch stream key.");
+      si->done = 1;
+      pthread_mutex_unlock(&si->mu);
+      return NULL;
+    }
+    char skey[256] = "";
+    json_get_str(resp, "stream_key", skey, sizeof(skey));
+    if (!skey[0]) {
+      pthread_mutex_lock(&si->mu);
+      snprintf(si->done_toast, sizeof(si->done_toast), "Couldn't read your Twitch stream key.");
+      si->done = 1;
+      pthread_mutex_unlock(&si->mu);
+      return NULL;
+    }
+    snprintf(rtmp_url, sizeof(rtmp_url), "rtmp://ingest.global-contribute.live-video.net/app/%s", skey);
+    snprintf(acct_name, sizeof(acct_name), "@%s", tw_login);
+    char etok[256], eref[256], eid[128], elog[128];
+    json_escape_str(access_tok, etok, sizeof(etok));
+    json_escape_str(refresh_tok, eref, sizeof(eref));
+    json_escape_str(tw_id, eid, sizeof(eid));
+    json_escape_str(tw_login, elog, sizeof(elog));
+    snprintf(settings_json, sizeof(settings_json),
+             "{\"dest\":\"Twitch\",\"twitch\":{\"token\":\"%s\",\"refresh\":\"%s\",\"id\":\"%s\",\"login\":\"%s\"}}",
+             etok, eref, eid, elog);
+  }
+
+  if (si->cancel) {
+    pthread_mutex_lock(&si->mu);
+    si->done_toast[0] = '\0';
+    si->done = 1;
+    pthread_mutex_unlock(&si->mu);
+    return NULL;
+  }
+
+  char local_resp[512];
+  int ok1 = (http_post_body(si->port, "/rtmp/config", "text/plain", rtmp_url, local_resp, sizeof(local_resp)) == 0 &&
+             strstr(local_resp, "\"ok\":true") != NULL);
+  int ok2 = ok1 && (http_post_body(si->port, "/oc/settings", "application/json", settings_json, local_resp, sizeof(local_resp)) == 0 &&
+                    strstr(local_resp, "\"ok\":true") != NULL);
+  if (si->poller) si->poller->wake_now = 1;
+
+  pthread_mutex_lock(&si->mu);
+  if (ok2) {
+    snprintf(si->done_toast, sizeof(si->done_toast), "Signed in as %s. Stream key saved on the console.", acct_name);
+  } else {
+    snprintf(si->done_toast, sizeof(si->done_toast), "Couldn't save stream key on the console.");
+  }
+  si->done = 1;
+  pthread_mutex_unlock(&si->mu);
+  return NULL;
+}
+
+static void save_manual_dest(uint16_t port, oc_poller_t *poller, const char *dest_name,
+                             const char *rtmp_url, char *toast, size_t toast_cap) {
+  char resp[512];
+  if (http_post_body(port, "/rtmp/config", "text/plain", rtmp_url, resp, sizeof(resp)) != 0 ||
+      !strstr(resp, "\"ok\":true")) {
+    snprintf(toast, toast_cap, "That stream address or key wasn't accepted.");
+    return;
+  }
+  char sj[160];
+  snprintf(sj, sizeof(sj), "{\"dest\":\"%s\"}", dest_name);
+  if (http_post_body(port, "/oc/settings", "application/json", sj, resp, sizeof(resp)) == 0 &&
+      strstr(resp, "\"ok\":true")) {
+    snprintf(toast, toast_cap, "%s saved on the console.", dest_name);
+  } else {
+    snprintf(toast, toast_cap, "Couldn't save settings on the console.");
+  }
+  if (poller) poller->wake_now = 1;
 }
 
 int main(void) {
@@ -522,10 +1024,17 @@ int main(void) {
   pthread_t poll_th;
   int poll_th_ok = (pthread_create(&poll_th, NULL, poller_main, &poller) == 0);
 
+  oc_signin_t signin;
+  memset(&signin, 0, sizeof(signin));
+  pthread_mutex_init(&signin.mu, NULL);
+  pthread_t signin_th;
+  int signin_th_running = 0;
+
   int cat = (!poller.state.configured && !poller.state.dest[0]) ? 1 : 0;
   int item = 0;
   float cat_anim = (float)cat;
   float item_anim = 0.0f;
+  float scroll_anim = 0.0f;
   float list_shift_x = 0.0f;
   float list_alpha = 1.0f;
   float toast_alpha = 0.0f;
@@ -547,6 +1056,29 @@ int main(void) {
     prev_frame_ms = now;
     if (dt < 0.004f) dt = 0.004f;
     if (dt > 0.050f) dt = 0.050f;
+
+    /* Check if background OAuth sign-in finished */
+    if (signin_th_running) {
+      int done = 0;
+      char dmsg[160] = "";
+      pthread_mutex_lock(&signin.mu);
+      if (signin.done) {
+        done = 1;
+        snprintf(dmsg, sizeof(dmsg), "%s", signin.done_toast);
+        signin.active = 0;
+        signin.done = 0;
+      }
+      pthread_mutex_unlock(&signin.mu);
+      if (done) {
+        pthread_join(signin_th, NULL);
+        signin_th_running = 0;
+        if (dmsg[0]) {
+          snprintf(toast, sizeof(toast), "%s", dmsg);
+          toast_until = now + 5000;
+        }
+        poller.wake_now = 1;
+      }
+    }
 
     oc_state_t st;
     pthread_mutex_lock(&poller.mu);
@@ -570,76 +1102,138 @@ int main(void) {
       uint32_t pressed = btn & ~prev_btn;
       prev_btn = btn;
 
-      int dir = 0;
-      if ((btn & ORBIS_PAD_BUTTON_LEFT) || pad.leftStick.x < 72) dir = 1;
-      else if ((btn & ORBIS_PAD_BUTTON_RIGHT) || pad.leftStick.x > 184) dir = 2;
-      else if ((btn & ORBIS_PAD_BUTTON_UP) || pad.leftStick.y < 72) dir = 3;
-      else if ((btn & ORBIS_PAD_BUTTON_DOWN) || pad.leftStick.y > 184) dir = 4;
-
-      int fire_dir = 0;
-      if (dir != 0) {
-        if (dir != prev_dir) {
-          fire_dir = dir;
-          next_dir_ms = now + 240;
-        } else if (now >= next_dir_ms) {
-          fire_dir = dir;
-          next_dir_ms = now + 115;
+      if (signin_th_running) {
+        if (pressed & cancel_mask) {
+          signin.cancel = 1;
         }
-      }
-      prev_dir = dir;
+      } else {
+        int dir = 0;
+        if ((btn & ORBIS_PAD_BUTTON_LEFT) || pad.leftStick.x < 72) dir = 1;
+        else if ((btn & ORBIS_PAD_BUTTON_RIGHT) || pad.leftStick.x > 184) dir = 2;
+        else if ((btn & ORBIS_PAD_BUTTON_UP) || pad.leftStick.y < 72) dir = 3;
+        else if ((btn & ORBIS_PAD_BUTTON_DOWN) || pad.leftStick.y > 184) dir = 4;
 
-      oc_row_t rows[6];
-      int nrows = oc_build_rows(cat, (uint16_t)daemon_port, &st, rows);
-      if (item >= nrows) item = nrows - 1;
-      if (item < 0) item = 0;
+        int fire_dir = 0;
+        if (dir != 0) {
+          if (dir != prev_dir) {
+            fire_dir = dir;
+            next_dir_ms = now + 240;
+          } else if (now >= next_dir_ms) {
+            fire_dir = dir;
+            next_dir_ms = now + 115;
+          }
+        }
+        prev_dir = dir;
 
-      if (fire_dir == 1 && cat > 0) {
-        cat--;
-        item = 0;
-        item_anim = 0.0f;
-        list_shift_x = -36.0f;
-        list_alpha = 0.0f;
-      } else if (fire_dir == 2 && cat + 1 < OC_CAT_COUNT) {
-        cat++;
-        item = 0;
-        item_anim = 0.0f;
-        list_shift_x = 36.0f;
-        list_alpha = 0.0f;
-      } else if (fire_dir == 3 && item > 0) {
-        item--;
-      } else if (fire_dir == 4 && item + 1 < nrows) {
-        item++;
-      }
+        oc_row_t rows[OC_MAX_ROWS];
+        int nrows = oc_build_rows(cat, (uint16_t)daemon_port, &st, rows);
+        if (item >= nrows) item = nrows - 1;
+        if (item < 0) item = 0;
 
-      if (pressed & cancel_mask) {
-        break;
-      }
-      if (pressed & enter_mask) {
-        oc_row_t *cur = &rows[item];
-        if (!cur->disabled && cur->action_id != ACT_NONE) {
-          char resp[512];
-          if (cur->action_id == ACT_TOGGLE_LIVE) {
-            int rc = http_request((uint16_t)daemon_port, "POST", st.active ? "/rtmp/stop" : "/rtmp/start", resp, sizeof(resp));
-            if (rc == 0 && strstr(resp, "\"ok\":true")) {
-              snprintf(toast, sizeof(toast), "%s", st.active ? "Broadcast ended." : "Starting broadcast\xe2\x80\xa6");
-            } else {
-              snprintf(toast, sizeof(toast), "Couldn't start the broadcast. Check your network and stream key.");
+        if (fire_dir == 1 && cat > 0) {
+          cat--;
+          item = 0;
+          item_anim = 0.0f;
+          scroll_anim = 0.0f;
+          list_shift_x = -36.0f;
+          list_alpha = 0.0f;
+        } else if (fire_dir == 2 && cat + 1 < OC_CAT_COUNT) {
+          cat++;
+          item = 0;
+          item_anim = 0.0f;
+          scroll_anim = 0.0f;
+          list_shift_x = 36.0f;
+          list_alpha = 0.0f;
+        } else if (fire_dir == 3 && item > 0) {
+          item--;
+        } else if (fire_dir == 4 && item + 1 < nrows) {
+          item++;
+        }
+
+        if (pressed & cancel_mask) {
+          break;
+        }
+        if (pressed & enter_mask) {
+          oc_row_t *cur = &rows[item];
+          if (!cur->disabled && cur->action_id != ACT_NONE) {
+            char resp[512];
+            if (cur->action_id == ACT_TOGGLE_LIVE) {
+              int rc = http_request((uint16_t)daemon_port, "POST", st.active ? "/rtmp/stop" : "/rtmp/start", resp, sizeof(resp));
+              if (rc == 0 && strstr(resp, "\"ok\":true")) {
+                snprintf(toast, sizeof(toast), "%s", st.active ? "Broadcast ended." : "Starting broadcast\xe2\x80\xa6");
+              } else {
+                snprintf(toast, sizeof(toast), "Couldn't start the broadcast. Check your network and stream key.");
+              }
+              toast_until = now + 4500;
+              poller.wake_now = 1;
+            } else if (cur->action_id == ACT_TOGGLE_REC) {
+              (void)http_request((uint16_t)daemon_port, "POST", st.recording ? "/record/stop" : "/record/start", resp, sizeof(resp));
+              snprintf(toast, sizeof(toast), "%s", st.recording ? "Recording stopped." : "Recording started.");
+              toast_until = now + 4500;
+              poller.wake_now = 1;
+            } else if (cur->action_id == ACT_SWITCH_RES) {
+              int next_h = (st.height == 1080) ? 720 : 1080;
+              char path[64];
+              snprintf(path, sizeof(path), "/capture/profile?height=%d", next_h);
+              int rc = http_request((uint16_t)daemon_port, "POST", path, resp, sizeof(resp));
+              snprintf(toast, sizeof(toast), rc == 0 ? "Switching to %dp\xe2\x80\xa6" : "Couldn't change resolution.", next_h);
+              toast_until = now + 4500;
+              poller.wake_now = 1;
+            } else if (cur->action_id == ACT_SIGNIN_TWITCH || cur->action_id == ACT_SIGNIN_YOUTUBE) {
+              int is_yt = (cur->action_id == ACT_SIGNIN_YOUTUBE);
+              pthread_mutex_lock(&signin.mu);
+              signin.active = 1;
+              signin.is_youtube = is_yt;
+              signin.cancel = 0;
+              signin.done = 0;
+              signin.port = (uint16_t)daemon_port;
+              signin.poller = &poller;
+              snprintf(signin.title, sizeof(signin.title), "Sign in to %s", is_yt ? "YouTube" : "Twitch");
+              signin.url[0] = '\0';
+              signin.code[0] = '\0';
+              snprintf(signin.wait_msg, sizeof(signin.wait_msg), "Getting a code\xe2\x80\xa6");
+              signin.done_toast[0] = '\0';
+              pthread_mutex_unlock(&signin.mu);
+              if (pthread_create(&signin_th, NULL, signin_worker, &signin) == 0) {
+                signin_th_running = 1;
+              } else {
+                signin.active = 0;
+                snprintf(toast, sizeof(toast), "Couldn't start sign-in.");
+                toast_until = now + 4500;
+              }
+            } else if (cur->action_id == ACT_SIGNOUT) {
+              int ok = (http_post_body((uint16_t)daemon_port, "/oc/settings", "application/json", "{}", resp, sizeof(resp)) == 0 &&
+                        strstr(resp, "\"ok\":true") != NULL);
+              snprintf(toast, sizeof(toast), "%s", ok ? "Signed out." : "Couldn't sign out.");
+              toast_until = now + 4500;
+              poller.wake_now = 1;
+            } else if (cur->action_id == ACT_KEY_BILIBILI || cur->action_id == ACT_KEY_CUSTOM ||
+                       cur->action_id == ACT_KEY_TWITCH || cur->action_id == ACT_KEY_YOUTUBE) {
+              char val[256] = "";
+              const char *t = "Stream key";
+              const char *ph = "Enter stream key";
+              int is_pw = 1;
+              if (cur->action_id == ACT_KEY_BILIBILI) { t = "Bilibili stream key"; ph = "Bilibili stream key"; }
+              else if (cur->action_id == ACT_KEY_CUSTOM) { t = "Custom RTMP"; ph = "rtmp://server/app/key"; is_pw = 0; }
+              else if (cur->action_id == ACT_KEY_TWITCH) { t = "Twitch stream key"; ph = "Twitch stream key"; }
+              else { t = "YouTube stream key"; ph = "YouTube stream key"; }
+              if (oc_ime_prompt(user_id, t, ph, is_pw, val, sizeof(val), ram_fb) == 1 && val[0]) {
+                char full[512];
+                if (cur->action_id == ACT_KEY_BILIBILI) {
+                  snprintf(full, sizeof(full), "rtmp://live-push.bilivideo.com/live-bvc/%s", val);
+                  save_manual_dest((uint16_t)daemon_port, &poller, "Bilibili", full, toast, sizeof(toast));
+                } else if (cur->action_id == ACT_KEY_TWITCH) {
+                  snprintf(full, sizeof(full), "rtmp://ingest.global-contribute.live-video.net/app/%s", val);
+                  save_manual_dest((uint16_t)daemon_port, &poller, "Twitch", full, toast, sizeof(toast));
+                } else if (cur->action_id == ACT_KEY_YOUTUBE) {
+                  snprintf(full, sizeof(full), "rtmp://a.rtmp.youtube.com/live2/%s", val);
+                  save_manual_dest((uint16_t)daemon_port, &poller, "YouTube", full, toast, sizeof(toast));
+                } else {
+                  save_manual_dest((uint16_t)daemon_port, &poller, "Custom RTMP", val, toast, sizeof(toast));
+                }
+                toast_until = now + 4500;
+              }
             }
-            toast_until = now + 4500;
-            poller.wake_now = 1;
-          } else if (cur->action_id == ACT_TOGGLE_REC) {
-            (void)http_request((uint16_t)daemon_port, "POST", st.recording ? "/record/stop" : "/record/start", resp, sizeof(resp));
-            snprintf(toast, sizeof(toast), "%s", st.recording ? "Recording stopped." : "Recording started.");
-            toast_until = now + 4500;
-            poller.wake_now = 1;
-          } else if (cur->action_id == ACT_SWITCH_RES) {
-            int next_h = (st.height == 1080) ? 720 : 1080;
-            char path[64];
-            snprintf(path, sizeof(path), "/capture/profile?height=%d", next_h);
-            int rc = http_request((uint16_t)daemon_port, "POST", path, resp, sizeof(resp));
-            snprintf(toast, sizeof(toast), rc == 0 ? "Switching to %dp\xe2\x80\xa6" : "Couldn't change resolution.", next_h);
-            toast_until = now + 4500;
-            poller.wake_now = 1;
           }
         }
       }
@@ -652,6 +1246,11 @@ int main(void) {
     if (fabsf((float)cat - cat_anim) < 0.002f) cat_anim = (float)cat;
     item_anim += ((float)item - item_anim) * k_item;
     if (fabsf((float)item - item_anim) < 0.002f) item_anim = (float)item;
+
+    float scroll_target = item > 3 ? (float)(item - 3) : 0.0f;
+    scroll_anim += (scroll_target - scroll_anim) * k_item;
+    if (fabsf(scroll_target - scroll_anim) < 0.002f) scroll_anim = scroll_target;
+
     list_shift_x *= expf(-18.0f * dt);
     if (fabsf(list_shift_x) < 0.3f) list_shift_x = 0.0f;
     list_alpha += (1.0f - list_alpha) * k_cat;
@@ -663,11 +1262,25 @@ int main(void) {
       toast[0] = '\0';
     }
 
+    char si_title[64] = "", si_url[128] = "", si_code[64] = "", si_wait[128] = "";
+    int si_active = 0;
+    pthread_mutex_lock(&signin.mu);
+    si_active = signin.active;
+    if (si_active) {
+      snprintf(si_title, sizeof(si_title), "%s", signin.title);
+      snprintf(si_url, sizeof(si_url), "%s", signin.url);
+      snprintf(si_code, sizeof(si_code), "%s", signin.code);
+      snprintf(si_wait, sizeof(si_wait), "%s", signin.wait_msg);
+    }
+    pthread_mutex_unlock(&signin.mu);
+
     oc_render_params_t rp;
+    memset(&rp, 0, sizeof(rp));
     rp.cat = cat;
     rp.item = item;
     rp.cat_anim = cat_anim;
     rp.item_anim = item_anim;
+    rp.scroll_anim = scroll_anim;
     rp.list_alpha = list_alpha;
     rp.list_shift_x = list_shift_x;
     rp.toast_alpha = toast_alpha;
@@ -676,11 +1289,20 @@ int main(void) {
     rp.toast = toast;
     rp.qr = qr.size > 0 ? &qr : NULL;
     rp.qr_url = qr_url;
+    rp.signing = si_active;
+    rp.signin_title = si_title;
+    rp.signin_url = si_url;
+    rp.signin_code = si_code;
+    rp.signin_wait = si_wait;
 
     oc_render_frame(ram_fb, bg_buf, &fonts, &st, &rp);
     video_present_ram(ram_fb);
   }
 
+  if (signin_th_running) {
+    signin.cancel = 1;
+    pthread_join(signin_th, NULL);
+  }
   poller.stop = 1;
   if (poll_th_ok) pthread_join(poll_th, NULL);
   if (pad_handle >= 0) scePadClose(pad_handle);

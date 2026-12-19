@@ -398,6 +398,13 @@ rtmp_routes = route_anchor + """
     size_t jn = ps4_rtmp_bridge_status_json(j, sizeof(j));
     reply(fd, "application/json", j, jn);
   } else if (!strcmp(method, "GET") && (!strcmp(path, "/overlay") || !strncmp(path, "/overlay?", 9))) {
+    int afd = open("/data/GoldHEN/orbiscast_overlay_alive", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (afd >= 0) {
+      ssize_t ar = write(afd, "1", 1);
+      (void)ar;
+      close(afd);
+      (void)chmod("/data/GoldHEN/orbiscast_overlay_alive", 0666);
+    }
     oc_reply_web(fd, "/data/orbiscast/web/overlay.html", "text/html; charset=utf-8", OC_OVERLAY_HTML, sizeof(OC_OVERLAY_HTML) - 1);
   } else if (!strcmp(method, "POST") && !strcmp(path, "/overlay/close")) {
     int tfd = open("/data/GoldHEN/orbiscast_trigger_close", O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -813,11 +820,13 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets web | ss
       echo \"=== [3/4] Building OrbisCast .pkg (PS4) ===\"
       clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
         -DORBISCAST_VERSION=\\\"$VERSION\\\" \
+        -DORBISCAST_GOOGLE_CLIENT_ID=\\\"$ORBISCAST_GOOGLE_CLIENT_ID\\\" \
+        -DORBISCAST_GOOGLE_CLIENT_SECRET=\\\"$ORBISCAST_GOOGLE_CLIENT_SECRET\\\" \
         -isysroot \$TC -isystem \$TC/include \
         -c /work/launcher/main.c -o /work/out/launcher.o
       ld.lld -m elf_x86_64 -pie --script \$TC/link.x --eh-frame-hdr \
         -L\$TC/lib /work/out/launcher.o \$TC/lib/crt1.o \
-        -lc -lm -lkernel -lSceNet -lScePad -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog -lSceMsgDialog -lSceVideoOut \
+        -lc -lm -lkernel -lSceNet -lSceHttp -lSceSsl -lSceImeDialog -lScePad -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog -lSceMsgDialog -lSceVideoOut \
         -o /work/out/launcher.elf
       \$TC/bin/linux/create-fself -in /work/out/launcher.elf --out /work/out/launcher.oelf --eboot /work/stage/eboot.bin --paid 0x3800000000000011
 
