@@ -11,3 +11,5 @@ OrbisCast incorporates or builds upon the following open-source projects:
 - ps4-payload-dev/sdk (https://github.com/ps4-payload-dev/sdk) — GPL-3.0
 - OpenOrbis PS4 Toolchain (https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) — GPL-3.0
 - GoldHEN Plugins SDK (https://github.com/GoldHEN/GoldHEN_Plugins_SDK) — MIT
+- stb_truetype (https://github.com/nothings/stb) — Public Domain / MIT
+- Inter typeface (https://rsms.me/inter/) — SIL Open Font License 1.1

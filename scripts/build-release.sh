@@ -36,8 +36,8 @@ cp "$ROOT"/src/rtmp/*.h "$ROOT"/src/rtmp/*.c "$TMP_STAGE/payload/src/ps4_stream/
 cp "$ROOT"/src/audio/*.h "$ROOT"/src/audio/*.c "$TMP_STAGE/payload/src/ps4_stream/"
 sed -i.bak 's|\.\./rtmp/rtmp_bridge\.h|rtmp_bridge.h|g' "$TMP_STAGE/payload/src/ps4_stream/aac_udp.c" && rm -f "$TMP_STAGE/payload/src/ps4_stream/aac_udp.c.bak"
 cp "$ROOT/plugin/orbiscast_audio_tap.c" "$TMP_STAGE/plugin/"
-cp "$ROOT/launcher/main.c" "$ROOT/launcher/xmb_gfx.h" "$TMP_STAGE/launcher/"
-cp "$ROOT/assets/icon0.png" "$ROOT/assets/pic1.png" "$TMP_STAGE/assets/"
+cp "$ROOT/launcher/main.c" "$ROOT/launcher/xmb_gfx.h" "$ROOT/launcher/xmb_ui.h" "$ROOT/launcher/stb_truetype.h" "$TMP_STAGE/launcher/"
+cp "$ROOT/assets/icon0.png" "$ROOT/assets/pic1.png" "$ROOT/assets/fonts/inter-regular.ttf" "$ROOT/assets/fonts/inter-semibold.ttf" "$TMP_STAGE/assets/"
 
 python3 - "$TMP_STAGE/payload/src/common/http/server.c" \
           "$TMP_STAGE/payload/build.sh" \
@@ -817,7 +817,7 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets web | ss
         -c /work/launcher/main.c -o /work/out/launcher.o
       ld.lld -m elf_x86_64 -pie --script \$TC/link.x --eh-frame-hdr \
         -L\$TC/lib /work/out/launcher.o \$TC/lib/crt1.o \
-        -lc -lkernel -lSceNet -lScePad -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog -lSceMsgDialog -lSceVideoOut \
+        -lc -lm -lkernel -lSceNet -lScePad -lSceUserService -lSceSystemService -lSceSysmodule -lSceCommonDialog -lSceWebBrowserDialog -lSceMsgDialog -lSceVideoOut \
         -o /work/out/launcher.elf
       \$TC/bin/linux/create-fself -in /work/out/launcher.elf --out /work/out/launcher.oelf --eboot /work/stage/eboot.bin --paid 0x3800000000000011
 
@@ -839,6 +839,8 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets web | ss
       cp \$TC/src/modules/libc.prx /work/stage/sce_module/libc.prx
       cp \$TC/src/modules/libSceFios2.prx /work/stage/sce_module/libSceFios2.prx
       cp \$TC/samples/dialogs/sce_sys/about/right.sprx /work/stage/sce_sys/about/right.sprx
+      cp /work/assets/inter-regular.ttf /work/stage/oc_font_reg.ttf
+      cp /work/assets/inter-semibold.ttf /work/stage/oc_font_sb.ttf
       cp /work/web/index.html /work/stage/oc_index.html
       cp /work/web/app.html /work/stage/oc_app.html
       cp /work/web/overlay.html /work/stage/oc_overlay.html
@@ -847,7 +849,7 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets web | ss
       cp /work/out/orbiscast_audio_tap.prx /work/stage/orbiscast_audio_tap.prx
 
       \$TC/bin/linux/create-gp4 -out /work/stage/pkg.gp4 --content-id=$CONTENT_ID \
-        --files \"eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx orbiscast-daemon.elf orbiscast_audio_tap.prx oc_index.html oc_app.html oc_overlay.html oc_oauth.js\"
+        --files \"eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx orbiscast-daemon.elf orbiscast_audio_tap.prx oc_font_reg.ttf oc_font_sb.ttf oc_index.html oc_app.html oc_overlay.html oc_oauth.js\"
       (cd /work/stage && \$PKGT pkg_build /work/stage/pkg.gp4 /work/out)
       mv /work/out/$CONTENT_ID.pkg /work/out/OrbisCast-v$VERSION.pkg
       \$PKGT pkg_validate /work/out/OrbisCast-v$VERSION.pkg

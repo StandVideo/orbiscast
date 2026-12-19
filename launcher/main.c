@@ -1,6 +1,8 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <math.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +20,7 @@
 #include <orbis/VideoOut.h>
 #include <orbis/libkernel.h>
 
-#include "xmb_gfx.h"
+#include "xmb_ui.h"
 
 #define OC_VIDEO_WIDTH 1920
 #define OC_VIDEO_HEIGHT 1080
@@ -68,9 +70,23 @@ static uint32_t *video_backbuffer(void) {
   return (uint32_t *)((char *)g_video.memory + (g_video.frame % 2) * OC_VIDEO_BYTES);
 }
 
-static void video_present(void) {
+static void video_present_ram(const uint32_t *ram_fb) {
+  OrbisVideoOutFlipStatus fs;
+  for (int guard = 0; guard < 40; guard++) {
+    memset(&fs, 0, sizeof(fs));
+    if (sceVideoOutGetFlipStatus(g_video.handle, &fs) != 0) break;
+    if (fs.count < 2) break;
+    usleep(500);
+  }
+  if (ram_fb) {
+    memcpy(video_backbuffer(), ram_fb, OC_VIDEO_BYTES);
+  }
   sceVideoOutSubmitFlip(g_video.handle, g_video.frame % 2, ORBIS_VIDEO_OUT_FLIP_VSYNC, g_video.frame);
   g_video.frame++;
+}
+
+static void video_present(void) {
+  video_present_ram(NULL);
 }
 
 static int copy_file(const char *src, const char *dst) {
@@ -343,37 +359,8 @@ static void json_get_str(const char *j, const char *key, char *out, size_t cap) 
   out[i] = '\0';
 }
 
-typedef struct {
-  int active;
-  int connected;
-  int configured;
-  int standby;
-  uint64_t uptime_s;
-  uint64_t kbps;
-  uint64_t frames_sent;
-  uint64_t audio_sent;
-  uint64_t frames_dropped;
-  uint64_t reconnects;
-  char lan_ip[64];
-  char live_service[64];
-  char live_host[64];
-  char dest[64];
-  int recording;
-  uint64_t rec_seconds;
-  int height;
-  int fps;
-  int profile_changing;
-} oc_state_t;
-
-static void format_clock(uint64_t s, char *out, size_t cap) {
-  snprintf(out, cap, "%llu:%02llu:%02llu",
-           (unsigned long long)(s / 3600ULL),
-           (unsigned long long)((s / 60ULL) % 60ULL),
-           (unsigned long long)(s % 60ULL));
-}
-
 static void poll_daemon(uint16_t port, oc_state_t *st) {
-  char buf[2048];
+  char buf[4096];
   if (http_request(port, "GET", "/rtmp/status", buf, sizeof(buf)) == 0) {
     st->active = json_get_bool(buf, "active", 0);
     st->connected = json_get_bool(buf, "connected", 0);
@@ -401,331 +388,51 @@ static void poll_daemon(uint16_t port, oc_state_t *st) {
   if (http_request(port, "GET", "/oc/settings", buf, sizeof(buf)) == 0) {
     json_get_str(buf, "dest", st->dest, sizeof(st->dest));
   }
+  if (http_request(port, "GET", "/recordings", buf, sizeof(buf)) == 0) {
+    int count = 0;
+    uint64_t total_b = 0;
+    const char *p = buf;
+    while ((p = strstr(p, "\"bytes\":")) != NULL) {
+      p += 8;
+      while (*p == ' ') p++;
+      if (*p >= '0' && *p <= '9') {
+        total_b += strtoull(p, NULL, 10);
+        count++;
+      }
+    }
+    st->rec_count = count;
+    st->rec_bytes = total_b;
+  }
 }
 
 typedef struct {
-  char title[96];
-  char sub[128];
-  char val[64];
-  int primary;
-  int disabled;
-  int action_id;
-} oc_row_t;
+  pthread_mutex_t mu;
+  oc_state_t state;
+  uint16_t port;
+  volatile int stop;
+  volatile int wake_now;
+} oc_poller_t;
 
-enum {
-  ACT_NONE = 0,
-  ACT_TOGGLE_LIVE = 1,
-  ACT_TOGGLE_REC = 2,
-  ACT_SWITCH_RES = 3,
-  ACT_EXIT = 4,
-};
+static void *poller_main(void *arg) {
+  oc_poller_t *pl = (oc_poller_t *)arg;
+  while (!pl->stop) {
+    oc_state_t tmp;
+    pthread_mutex_lock(&pl->mu);
+    tmp = pl->state;
+    pthread_mutex_unlock(&pl->mu);
 
-static const char *const k_cats[5] = {
-    "Broadcast", "Capture", "Controls", "Web Studio", "Exit"
-};
+    poll_daemon(pl->port, &tmp);
 
-static int build_rows(int cat, uint16_t port, const oc_state_t *st, oc_row_t *rows) {
-  int n = 0;
-  char clk[32];
-  const char *dest = st->live_service[0] ? st->live_service : (st->dest[0] ? st->dest : (st->live_host[0] ? st->live_host : "RTMP"));
-  if (cat == 0) {
-    format_clock(st->uptime_s, clk, sizeof(clk));
-    snprintf(rows[n].title, sizeof(rows[n].title), "%s", st->active ? "End broadcast" : "Go live");
-    if (st->active) {
-      snprintf(rows[n].sub, sizeof(rows[n].sub), st->connected ? "Live on %s for %s" : "Connecting to %s...", dest, clk);
-      snprintf(rows[n].val, sizeof(rows[n].val), "%s", st->connected ? "LIVE" : "WAIT");
-    } else if (st->standby) {
-      snprintf(rows[n].sub, sizeof(rows[n].sub), "Paused while Remote Play is connected");
-      snprintf(rows[n].val, sizeof(rows[n].val), "PAUSED");
-    } else if (st->configured) {
-      snprintf(rows[n].sub, sizeof(rows[n].sub), "Streams to %s", dest);
-      snprintf(rows[n].val, sizeof(rows[n].val), "READY");
-    } else {
-      snprintf(rows[n].sub, sizeof(rows[n].sub), "Set stream key in Web Studio first");
-      snprintf(rows[n].val, sizeof(rows[n].val), "SETUP");
-    }
-    rows[n].primary = 1;
-    rows[n].disabled = (!st->active && (!st->configured || st->standby));
-    rows[n].action_id = ACT_TOGGLE_LIVE;
-    n++;
+    pthread_mutex_lock(&pl->mu);
+    pl->state = tmp;
+    pl->wake_now = 0;
+    pthread_mutex_unlock(&pl->mu);
 
-    snprintf(rows[n].title, sizeof(rows[n].title), "Stream health");
-    if (st->connected) {
-      snprintf(rows[n].sub, sizeof(rows[n].sub), "%.1f Mbps upload | %llu dropped | audio %llu pkts",
-               (double)st->kbps / 1000.0,
-               (unsigned long long)st->frames_dropped,
-               (unsigned long long)st->audio_sent);
-      snprintf(rows[n].val, sizeof(rows[n].val), st->audio_sent > 0 ? "AUDIO ON" : "VIDEO ONLY");
-    } else {
-      snprintf(rows[n].sub, sizeof(rows[n].sub), "%dp%d hardware capture ready", st->height ? st->height : 720, st->fps ? st->fps : 60);
-      snprintf(rows[n].val, sizeof(rows[n].val), "IDLE");
-    }
-    rows[n].primary = 0;
-    rows[n].disabled = 0;
-    rows[n].action_id = ACT_NONE;
-    n++;
-
-    snprintf(rows[n].title, sizeof(rows[n].title), "Destination");
-    snprintf(rows[n].sub, sizeof(rows[n].sub), st->configured ? "Configured on console (edit in Web Studio)" : "Not configured yet");
-    snprintf(rows[n].val, sizeof(rows[n].val), "%s", st->configured ? dest : "NONE");
-    rows[n].primary = 0;
-    rows[n].disabled = 0;
-    rows[n].action_id = ACT_NONE;
-    n++;
-  } else if (cat == 1) {
-    format_clock(st->rec_seconds, clk, sizeof(clk));
-    snprintf(rows[n].title, sizeof(rows[n].title), "Record on console");
-    snprintf(rows[n].sub, sizeof(rows[n].sub), st->recording ? "Recording MP4 (%s)" : "Saves H.264/MP4 files on console", clk);
-    snprintf(rows[n].val, sizeof(rows[n].val), "%s", st->recording ? "ON" : "OFF");
-    rows[n].primary = 1;
-    rows[n].disabled = 0;
-    rows[n].action_id = ACT_TOGGLE_REC;
-    n++;
-
-    int locked = st->active || st->recording;
-    snprintf(rows[n].title, sizeof(rows[n].title), "Resolution");
-    snprintf(rows[n].sub, sizeof(rows[n].sub), locked ? "Locked while live or recording" : "Select to switch between 720p and 1080p");
-    snprintf(rows[n].val, sizeof(rows[n].val), "%dp", st->height ? st->height : 720);
-    rows[n].primary = 0;
-    rows[n].disabled = locked;
-    rows[n].action_id = ACT_SWITCH_RES;
-    n++;
-  } else if (cat == 2) {
-    snprintf(rows[n].title, sizeof(rows[n].title), "In-game Quick Menu");
-    snprintf(rows[n].sub, sizeof(rows[n].sub), "Hold L1 + R1 + Touchpad for 0.5s inside any game");
-    snprintf(rows[n].val, sizeof(rows[n].val), "L1+R1+PAD");
-    rows[n].primary = 0;
-    rows[n].disabled = 0;
-    rows[n].action_id = ACT_NONE;
-    n++;
-
-    snprintf(rows[n].title, sizeof(rows[n].title), "Quick Go Live / End");
-    snprintf(rows[n].sub, sizeof(rows[n].sub), "Hold L1 + R1 + L3 for 0.5s inside any game");
-    snprintf(rows[n].val, sizeof(rows[n].val), "L1+R1+L3");
-    rows[n].primary = 0;
-    rows[n].disabled = 0;
-    rows[n].action_id = ACT_NONE;
-    n++;
-  } else if (cat == 3) {
-    snprintf(rows[n].title, sizeof(rows[n].title), "Web Studio URL");
-    if (st->lan_ip[0]) {
-      snprintf(rows[n].sub, sizeof(rows[n].sub), "Open http://%s:%u on your phone or laptop", st->lan_ip, (unsigned)port);
-      snprintf(rows[n].val, sizeof(rows[n].val), ":%u", (unsigned)port);
-    } else {
-      snprintf(rows[n].sub, sizeof(rows[n].sub), "Open http://<PS4-IP>:%u on your local network", (unsigned)port);
-      snprintf(rows[n].val, sizeof(rows[n].val), ":%u", (unsigned)port);
-    }
-    rows[n].primary = 0;
-    rows[n].disabled = 0;
-    rows[n].action_id = ACT_NONE;
-    n++;
-
-    snprintf(rows[n].title, sizeof(rows[n].title), "PS4 IP Address");
-    snprintf(rows[n].sub, sizeof(rows[n].sub), "Use Web Studio for Twitch/YouTube sign-in, keys, and chat");
-    snprintf(rows[n].val, sizeof(rows[n].val), "%s", st->lan_ip[0] ? st->lan_ip : "UNKNOWN");
-    rows[n].primary = 0;
-    rows[n].disabled = 0;
-    rows[n].action_id = ACT_NONE;
-    n++;
-
-    snprintf(rows[n].title, sizeof(rows[n].title), "Game Audio Tap");
-    snprintf(rows[n].sub, sizeof(rows[n].sub), st->audio_sent > 0 ? "Receiving live PCM audio from game" : "Starts automatically when you launch a retail game");
-    snprintf(rows[n].val, sizeof(rows[n].val), st->audio_sent > 0 ? "CONNECTED" : "WAITING");
-    rows[n].primary = 0;
-    rows[n].disabled = 0;
-    rows[n].action_id = ACT_NONE;
-    n++;
-  } else {
-    snprintf(rows[n].title, sizeof(rows[n].title), "Close OrbisCast");
-    snprintf(rows[n].sub, sizeof(rows[n].sub), "Return to PS4 Home (daemon keeps streaming in background)");
-    snprintf(rows[n].val, sizeof(rows[n].val), "HOME");
-    rows[n].primary = 1;
-    rows[n].disabled = 0;
-    rows[n].action_id = ACT_EXIT;
-    n++;
-  }
-  return n;
-}
-
-typedef struct {
-  float cat_pos;
-  float focus_idx;
-  float list_slide_x;
-  float list_alpha;
-  float toast_alpha;
-  uint32_t frame_tick;
-} oc_anim_t;
-
-static float oc_absf(float v) { return v < 0.0f ? -v : v; }
-
-static void render_xmb(uint32_t *fb,
-                       uint16_t port,
-                       int cat,
-                       int item,
-                       int enter_cross,
-                       const oc_state_t *st,
-                       const char *toast,
-                       const oc_anim_t *anim) {
-  /* Deep dark Sony-style background */
-  oc_fill_rect(fb, 0, 0, OC_FB_W, OC_FB_H, 0xFF08090Au);
-
-  /* Gently breathing ambient orbital rings (bottom-right) */
-  int drift = (int)((anim->frame_tick / 3u) % 80u);
-  int wave = drift < 40 ? drift - 20 : 60 - drift;
-  int ox = 1690 + wave / 2;
-  int oy = 760 - wave / 3;
-  oc_fill_circle(fb, ox, oy, 130, 0xFF111317u);
-  oc_stroke_circle(fb, ox, oy, 132, 2, 0x16FFFFFFu);
-  oc_stroke_circle(fb, ox, oy, 230 + wave / 2, 2, 0x12FFFFFFu);
-  oc_stroke_circle(fb, ox, oy, 350 - wave / 2, 2, 0x0CFFFFFFu);
-  oc_stroke_circle(fb, ox, oy, 490 + wave / 3, 2, 0x08FFFFFFu);
-
-  /* Subtle top/bottom ambient bands */
-  oc_fill_rect(fb, 0, 0, OC_FB_W, 140, 0xFF0D0F12u);
-  oc_fill_rect(fb, 0, OC_FB_H - 96, OC_FB_W, 96, 0xFF0C0E11u);
-  oc_fill_rect(fb, 0, 140, OC_FB_W, 1, 0x1AFFFFFFu);
-  oc_fill_rect(fb, 0, OC_FB_H - 96, OC_FB_W, 1, 0x1AFFFFFFu);
-
-  /* Brand mark + title */
-  oc_fill_circle(fb, 112, 70, 22, 0xFFF7F8F8u);
-  oc_stroke_circle(fb, 112, 70, 32, 3, 0x66FFFFFFu);
-  oc_draw_text(fb, 164, 54, "OrbisCast", 4, 0xFFF7F8F8u);
-  char ver_s[32];
-  snprintf(ver_s, sizeof(ver_s), "v%s", ORBISCAST_VERSION);
-  oc_draw_text(fb, 470, 62, ver_s, 2, 0xFF8A8F98u);
-
-  /* Live status pill */
-  char pill_txt[64];
-  uint32_t dot_col = 0xFF62666Du;
-  uint32_t pill_bg = 0xFF17181Bu;
-  uint32_t pill_fg = 0xFFD0D6E0u;
-  if (st->standby) {
-    snprintf(pill_txt, sizeof(pill_txt), "Paused - Remote Play");
-    dot_col = 0xFFF2C94Cu;
-  } else if (st->connected) {
-    char clk[32];
-    format_clock(st->uptime_s, clk, sizeof(clk));
-    snprintf(pill_txt, sizeof(pill_txt), "LIVE %s", clk);
-    dot_col = 0xFFEB5757u;
-    pill_bg = 0xFF2B1517u;
-    pill_fg = 0xFFFF9B9Bu;
-  } else if (st->active) {
-    snprintf(pill_txt, sizeof(pill_txt), "Connecting...");
-    dot_col = 0xFFF2C94Cu;
-  } else if (st->configured) {
-    snprintf(pill_txt, sizeof(pill_txt), "Ready");
-    dot_col = 0xFF4CB782u;
-  } else {
-    snprintf(pill_txt, sizeof(pill_txt), "Not set up");
-  }
-
-  int pw = oc_text_width(pill_txt, 2) + 64;
-  int px = OC_FB_W - 96 - pw;
-  oc_fill_round_rect(fb, px, 46, pw, 48, 24, pill_bg);
-  oc_fill_circle(fb, px + 26, 70, 7, dot_col);
-  oc_draw_text(fb, px + 46, 62, pill_txt, 2, pill_fg);
-
-  /* Web Studio hint on header */
-  char hint[96];
-  if (st->lan_ip[0]) snprintf(hint, sizeof(hint), "Web Studio: http://%s:%u", st->lan_ip, (unsigned)port);
-  else snprintf(hint, sizeof(hint), "Web Studio: port %u", (unsigned)port);
-  int hw = oc_text_width(hint, 2);
-  oc_draw_text(fb, px - hw - 36, 62, hint, 2, 0xFF8A8F98u);
-
-  /* Sony XMB gliding horizontal category ribbon (active category smoothly glides to anchor X=340) */
-  int anchor_x = 340;
-  int tab_base_y = 192;
-  int tab_step = 264;
-  for (int i = 0; i < 5; i++) {
-    float rel = (float)i - anim->cat_pos;
-    float dist = oc_absf(rel);
-    float focus_t = dist < 1.0f ? (1.0f - dist) : 0.0f;
-    int tw_box = 220 + (int)(28.0f * focus_t);
-    int th_box = 62 + (int)(16.0f * focus_t);
-    int tx = anchor_x + (int)(rel * (float)tab_step) + (248 - tw_box) / 2;
-    int ty = tab_base_y + (78 - th_box) / 2;
-    if (tx + tw_box < 40 || tx > OC_FB_W - 40) continue;
-
-    uint32_t bg = oc_lerp_color(0xFF111216u, 0xFF282A30u, focus_t);
-    uint32_t fg = oc_lerp_color(0xFF6B707Au, 0xFFF7F8F8u, focus_t);
-    oc_fill_round_rect(fb, tx, ty, tw_box, th_box, 16, bg);
-    if (focus_t > 0.08f) {
-      oc_stroke_round_rect(fb, tx, ty, tw_box, th_box, 16, 2, oc_with_alpha(0xD0FFFFFFu, focus_t));
-    }
-    int label_w = oc_text_width(k_cats[i], 2);
-    oc_draw_text(fb, tx + (tw_box - label_w) / 2, ty + (th_box - 16) / 2, k_cats[i], 2, fg);
-  }
-
-  /* Vertical XMB items list with gliding focus pill & category slide-in */
-  oc_row_t rows[8];
-  int nrows = build_rows(cat, port, st, rows);
-  if (item >= nrows) item = nrows - 1;
-  if (item < 0) item = 0;
-
-  int list_x = 340 + (int)anim->list_slide_x;
-  int list_y = 324;
-  int list_w = 1240;
-  int row_h = 112;
-  int row_gap = 18;
-  int row_step = row_h + row_gap;
-  float la = anim->list_alpha;
-
-  /* Draw subtle row backplates */
-  for (int i = 0; i < nrows; i++) {
-    int ry = list_y + i * row_step;
-    oc_fill_round_rect(fb, list_x, ry, list_w, row_h, 18, oc_with_alpha(0xFF111215u, la));
-  }
-
-  /* Draw smoothly gliding focus highlight pill */
-  int fy = list_y + (int)(anim->focus_idx * (float)row_step);
-  int cur_primary = rows[item].primary && !rows[item].disabled;
-  uint32_t pill_fill = cur_primary ? 0xFFF7F8F8u : 0xFF1F2023u;
-  oc_fill_round_rect(fb, list_x, fy, list_w, row_h, 18, oc_with_alpha(pill_fill, la));
-  if (!cur_primary) {
-    oc_stroke_round_rect(fb, list_x, fy, list_w, row_h, 18, 3, oc_with_alpha(0xCCFFFFFFu, la));
-  }
-
-  /* Draw row typography with smooth proximity highlight */
-  for (int i = 0; i < nrows; i++) {
-    int ry = list_y + i * row_step;
-    float d = oc_absf((float)i - anim->focus_idx);
-    float ft = d < 1.0f ? (1.0f - d) : 0.0f;
-    uint32_t base_title = rows[i].disabled ? 0xFF6B7079u : 0xFFF7F8F8u;
-    uint32_t base_sub = 0xFF8A8F98u;
-    uint32_t base_val = 0xFF9EA4AEu;
-    uint32_t foc_title = (rows[i].primary && !rows[i].disabled) ? 0xFF08090Au : base_title;
-    uint32_t foc_sub = (rows[i].primary && !rows[i].disabled) ? 0xFF3A3D42u : 0xFFD0D6E0u;
-    uint32_t foc_val = (rows[i].primary && !rows[i].disabled) ? 0xFF08090Au : 0xFFF7F8F8u;
-
-    uint32_t title_col = oc_with_alpha(oc_lerp_color(base_title, foc_title, ft), la);
-    uint32_t sub_col = oc_with_alpha(oc_lerp_color(base_sub, foc_sub, ft), la);
-    uint32_t val_col = oc_with_alpha(oc_lerp_color(base_val, foc_val, ft), la);
-
-    oc_draw_text(fb, list_x + 36, ry + 22, rows[i].title, 3, title_col);
-    oc_draw_text(fb, list_x + 36, ry + 66, rows[i].sub, 2, sub_col);
-    if (rows[i].val[0]) {
-      int vw = oc_text_width(rows[i].val, 2);
-      oc_draw_text(fb, list_x + list_w - 36 - vw, ry + 48, rows[i].val, 2, val_col);
+    for (int i = 0; i < 30 && !pl->stop && !pl->wake_now; i++) {
+      usleep(50000);
     }
   }
-
-  /* Smoothly fading & rising toast message */
-  if (toast && toast[0] && anim->toast_alpha > 0.02f) {
-    int ty = OC_FB_H - 148 + (int)((1.0f - anim->toast_alpha) * 14.0f);
-    oc_draw_text(fb, 340, ty, toast, 2, oc_with_alpha(0xFFF7F8F8u, anim->toast_alpha));
-  }
-
-  /* Footer bar with dynamic system Enter/Cancel button icons */
-  oc_draw_text(fb, 96, OC_FB_H - 56, "D-Pad / Left Stick: Navigate", 2, 0xFF8A8F98u);
-
-  int bx = OC_FB_W - 440;
-  int by = OC_FB_H - 48;
-  oc_draw_ps_icon(fb, bx, by, enter_cross);
-  oc_draw_text(fb, bx + 28, by - 8, "Select", 2, 0xFFD0D6E0u);
-
-  bx += 190;
-  oc_draw_ps_icon(fb, bx, by, !enter_cross);
-  oc_draw_text(fb, bx + 28, by - 8, "Back / Home", 2, 0xFFD0D6E0u);
+  return NULL;
 }
 
 int main(void) {
@@ -766,7 +473,18 @@ int main(void) {
     sceSystemServiceLoadExec("exit", NULL);
     return 0;
   }
-  video_present();
+
+  /* Pre-render static background and bake Inter glyph cache in cached system RAM */
+  uint32_t *bg_buf = (uint32_t *)malloc(OC_VIDEO_BYTES);
+  uint32_t *ram_fb = (uint32_t *)malloc(OC_VIDEO_BYTES);
+  xmb_fonts_t fonts;
+  if (!bg_buf || !ram_fb || xmb_fonts_init(&fonts, "/app0/oc_font_reg.ttf", "/app0/oc_font_sb.ttf") != 0) {
+    send_launcher_notify("OrbisCast couldn't initialize display resources.");
+    sceSystemServiceLoadExec("exit", NULL);
+    return 0;
+  }
+  xmb_render_static_bg(bg_buf);
+  video_present_ram(bg_buf);
   sceSystemServiceHideSplashScreen();
 
   if (!daemon_port) {
@@ -795,25 +513,54 @@ int main(void) {
   uint32_t enter_mask = enter_cross ? ORBIS_PAD_BUTTON_CROSS : ORBIS_PAD_BUTTON_CIRCLE;
   uint32_t cancel_mask = enter_cross ? ORBIS_PAD_BUTTON_CIRCLE : ORBIS_PAD_BUTTON_CROSS;
 
-  oc_state_t st;
-  memset(&st, 0, sizeof(st));
-  poll_daemon((uint16_t)daemon_port, &st);
+  oc_poller_t poller;
+  memset(&poller, 0, sizeof(poller));
+  pthread_mutex_init(&poller.mu, NULL);
+  poller.port = (uint16_t)daemon_port;
+  poll_daemon((uint16_t)daemon_port, &poller.state);
 
-  int cat = 0;
+  pthread_t poll_th;
+  int poll_th_ok = (pthread_create(&poll_th, NULL, poller_main, &poller) == 0);
+
+  int cat = (!poller.state.configured && !poller.state.dest[0]) ? 1 : 0;
   int item = 0;
+  float cat_anim = (float)cat;
+  float item_anim = 0.0f;
+  float list_shift_x = 0.0f;
+  float list_alpha = 1.0f;
+  float toast_alpha = 0.0f;
+
   char toast[160] = "";
   uint64_t toast_until = 0;
-  uint64_t next_poll = oc_now_ms() + 1000;
   uint32_t prev_btn = 0;
   int prev_dir = 0;
   uint64_t next_dir_ms = 0;
-  oc_anim_t anim = {.cat_pos = 0.0f, .focus_idx = 0.0f, .list_slide_x = 0.0f, .list_alpha = 1.0f, .toast_alpha = 0.0f, .frame_tick = 0};
+  uint64_t prev_frame_ms = oc_now_ms();
+
+  xmb_qr_t qr;
+  memset(&qr, 0, sizeof(qr));
+  char qr_url[96] = "";
 
   for (;;) {
     uint64_t now = oc_now_ms();
-    if (now >= next_poll) {
-      poll_daemon((uint16_t)daemon_port, &st);
-      next_poll = now + 1000;
+    float dt = (float)(now - prev_frame_ms) / 1000.0f;
+    prev_frame_ms = now;
+    if (dt < 0.004f) dt = 0.004f;
+    if (dt > 0.050f) dt = 0.050f;
+
+    oc_state_t st;
+    pthread_mutex_lock(&poller.mu);
+    st = poller.state;
+    pthread_mutex_unlock(&poller.mu);
+
+    if (st.lan_ip[0]) {
+      char want_url[96];
+      snprintf(want_url, sizeof(want_url), "http://%s:%u", st.lan_ip, (unsigned)daemon_port);
+      if (strcmp(want_url, qr_url) != 0) {
+        if (xmb_qr_encode(want_url, &qr) == 0) {
+          snprintf(qr_url, sizeof(qr_url), "%s", want_url);
+        }
+      }
     }
 
     OrbisPadData pad;
@@ -833,30 +580,31 @@ int main(void) {
       if (dir != 0) {
         if (dir != prev_dir) {
           fire_dir = dir;
-          next_dir_ms = now + 260;
+          next_dir_ms = now + 240;
         } else if (now >= next_dir_ms) {
           fire_dir = dir;
-          next_dir_ms = now + 130;
+          next_dir_ms = now + 115;
         }
       }
       prev_dir = dir;
 
-      oc_row_t rows[8];
-      int nrows = build_rows(cat, (uint16_t)daemon_port, &st, rows);
+      oc_row_t rows[6];
+      int nrows = oc_build_rows(cat, (uint16_t)daemon_port, &st, rows);
       if (item >= nrows) item = nrows - 1;
+      if (item < 0) item = 0;
 
       if (fire_dir == 1 && cat > 0) {
         cat--;
         item = 0;
-        anim.focus_idx = 0.0f;
-        anim.list_slide_x = -56.0f;
-        anim.list_alpha = 0.0f;
-      } else if (fire_dir == 2 && cat < 4) {
+        item_anim = 0.0f;
+        list_shift_x = -36.0f;
+        list_alpha = 0.0f;
+      } else if (fire_dir == 2 && cat + 1 < OC_CAT_COUNT) {
         cat++;
         item = 0;
-        anim.focus_idx = 0.0f;
-        anim.list_slide_x = 56.0f;
-        anim.list_alpha = 0.0f;
+        item_anim = 0.0f;
+        list_shift_x = 36.0f;
+        list_alpha = 0.0f;
       } else if (fire_dir == 3 && item > 0) {
         item--;
       } else if (fire_dir == 4 && item + 1 < nrows) {
@@ -868,60 +616,73 @@ int main(void) {
       }
       if (pressed & enter_mask) {
         oc_row_t *cur = &rows[item];
-        if (!cur->disabled) {
+        if (!cur->disabled && cur->action_id != ACT_NONE) {
           char resp[512];
           if (cur->action_id == ACT_TOGGLE_LIVE) {
             int rc = http_request((uint16_t)daemon_port, "POST", st.active ? "/rtmp/stop" : "/rtmp/start", resp, sizeof(resp));
             if (rc == 0 && strstr(resp, "\"ok\":true")) {
-              snprintf(toast, sizeof(toast), "%s", st.active ? "Broadcast ended." : "Starting broadcast...");
+              snprintf(toast, sizeof(toast), "%s", st.active ? "Broadcast ended." : "Starting broadcast\xe2\x80\xa6");
             } else {
-              snprintf(toast, sizeof(toast), "Couldn't start broadcast. Check stream key in Web Studio.");
+              snprintf(toast, sizeof(toast), "Couldn't start the broadcast. Check your network and stream key.");
             }
-            toast_until = now + 4000;
-            poll_daemon((uint16_t)daemon_port, &st);
+            toast_until = now + 4500;
+            poller.wake_now = 1;
           } else if (cur->action_id == ACT_TOGGLE_REC) {
             (void)http_request((uint16_t)daemon_port, "POST", st.recording ? "/record/stop" : "/record/start", resp, sizeof(resp));
             snprintf(toast, sizeof(toast), "%s", st.recording ? "Recording stopped." : "Recording started.");
-            toast_until = now + 4000;
-            poll_daemon((uint16_t)daemon_port, &st);
+            toast_until = now + 4500;
+            poller.wake_now = 1;
           } else if (cur->action_id == ACT_SWITCH_RES) {
             int next_h = (st.height == 1080) ? 720 : 1080;
             char path[64];
             snprintf(path, sizeof(path), "/capture/profile?height=%d", next_h);
             int rc = http_request((uint16_t)daemon_port, "POST", path, resp, sizeof(resp));
-            snprintf(toast, sizeof(toast), rc == 0 ? "Switching resolution to %dp..." : "Couldn't switch resolution.", next_h);
-            toast_until = now + 4000;
-            poll_daemon((uint16_t)daemon_port, &st);
-          } else if (cur->action_id == ACT_EXIT) {
-            break;
+            snprintf(toast, sizeof(toast), rc == 0 ? "Switching to %dp\xe2\x80\xa6" : "Couldn't change resolution.", next_h);
+            toast_until = now + 4500;
+            poller.wake_now = 1;
           }
         }
       }
     }
 
-    /* Advance 60fps exponential ease-out animations */
-    anim.frame_tick++;
-    anim.cat_pos += ((float)cat - anim.cat_pos) * 0.22f;
-    if (oc_absf((float)cat - anim.cat_pos) < 0.002f) anim.cat_pos = (float)cat;
-    anim.focus_idx += ((float)item - anim.focus_idx) * 0.26f;
-    if (oc_absf((float)item - anim.focus_idx) < 0.002f) anim.focus_idx = (float)item;
-    anim.list_slide_x *= 0.74f;
-    if (oc_absf(anim.list_slide_x) < 0.4f) anim.list_slide_x = 0.0f;
-    anim.list_alpha += (1.0f - anim.list_alpha) * 0.24f;
-    if (anim.list_alpha > 0.99f) anim.list_alpha = 1.0f;
+    /* Frame-rate-independent exponential ease-out (~200ms cubic-bezier feel) */
+    float k_cat = 1.0f - expf(-16.0f * dt);
+    float k_item = 1.0f - expf(-20.0f * dt);
+    cat_anim += ((float)cat - cat_anim) * k_cat;
+    if (fabsf((float)cat - cat_anim) < 0.002f) cat_anim = (float)cat;
+    item_anim += ((float)item - item_anim) * k_item;
+    if (fabsf((float)item - item_anim) < 0.002f) item_anim = (float)item;
+    list_shift_x *= expf(-18.0f * dt);
+    if (fabsf(list_shift_x) < 0.3f) list_shift_x = 0.0f;
+    list_alpha += (1.0f - list_alpha) * k_cat;
+    if (list_alpha > 0.992f) list_alpha = 1.0f;
     float toast_target = (toast[0] && now < toast_until) ? 1.0f : 0.0f;
-    anim.toast_alpha += (toast_target - anim.toast_alpha) * 0.22f;
-    if (toast_target == 0.0f && anim.toast_alpha < 0.02f) {
-      anim.toast_alpha = 0.0f;
+    toast_alpha += (toast_target - toast_alpha) * k_cat;
+    if (toast_target == 0.0f && toast_alpha < 0.02f) {
+      toast_alpha = 0.0f;
       toast[0] = '\0';
     }
 
-    uint32_t *fb = video_backbuffer();
-    render_xmb(fb, (uint16_t)daemon_port, cat, item, enter_cross, &st, toast, &anim);
-    video_present();
-    usleep(16667);
+    oc_render_params_t rp;
+    rp.cat = cat;
+    rp.item = item;
+    rp.cat_anim = cat_anim;
+    rp.item_anim = item_anim;
+    rp.list_alpha = list_alpha;
+    rp.list_shift_x = list_shift_x;
+    rp.toast_alpha = toast_alpha;
+    rp.enter_cross = enter_cross;
+    rp.port = (uint16_t)daemon_port;
+    rp.toast = toast;
+    rp.qr = qr.size > 0 ? &qr : NULL;
+    rp.qr_url = qr_url;
+
+    oc_render_frame(ram_fb, bg_buf, &fonts, &st, &rp);
+    video_present_ram(ram_fb);
   }
 
+  poller.stop = 1;
+  if (poll_th_ok) pthread_join(poll_th, NULL);
   if (pad_handle >= 0) scePadClose(pad_handle);
   sceSystemServiceLoadExec("exit", NULL);
   return 0;
