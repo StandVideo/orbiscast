@@ -692,14 +692,14 @@ tar -C "$TMP_STAGE" -czf - VERSION payload tools plugin launcher assets web | ss
       echo \"=== [2/4] Building orbiscast_audio_tap.prx (PS4) ===\"
       TC=\$OO_PS4_TOOLCHAIN
       GH=\$GOLDHEN_SDK
-      clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
-        -D__FINAL__=1 -D__USE_PRINTF__ -D_BSD_SOURCE=1 -D__BSD_VISIBLE=1 -D__PS4__=1 -DOO=1 -D__OPENORBIS__=1 \
+      clang -D__FINAL__=1 --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -Wall -Wextra \
+        -D__USE_PRINTF__ -D_BSD_SOURCE=1 -D__BSD_VISIBLE=1 -D__PS4__=1 -DOO=1 -D__OPENORBIS__=1 \
         -isysroot \$TC -isystem \$TC/include -I\$GH/include \
         -c /work/plugin/orbiscast_audio_tap.c -o /work/out/audio_tap.o
       ld.lld -m elf_x86_64 -pie -e _init --script \$TC/link.x --eh-frame-hdr \
         -L\$TC/lib -L\$GH \
-        /work/out/audio_tap.o \$GH/build/crtprx.o \$GH/libGoldHEN_Hook.a \
-        -lSceLibcInternal -lkernel -lSceSysmodule \
+        \$GH/build/crtprx.o /work/out/audio_tap.o \
+        -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule \
         -o /work/out/audio_tap.elf
       \$TC/bin/linux/create-fself -in /work/out/audio_tap.elf --out /work/out/audio_tap.oelf --lib /work/out/orbiscast_audio_tap.prx --paid 0x3800000000000011
 

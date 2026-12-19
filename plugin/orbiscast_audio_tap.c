@@ -7,6 +7,7 @@
 
 #include <Common.h>
 #include <HDE64.h>
+#include <Syscall.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/_types/audio_out.h>
 #include <orbis/_types/common_dialog.h>
@@ -15,10 +16,10 @@
 #include <orbis/libkernel.h>
 
 #define ORBISCAST_STATE_PATH "/data/orbiscast/streaming"
-#define ORBISCAST_PLUGIN_LOG "/data/orbiscast/plugin.log"
-#define ORBISCAST_TRIGGER_OVERLAY "/data/orbiscast/trigger_overlay"
-#define ORBISCAST_TRIGGER_TOGGLE "/data/orbiscast/trigger_toggle"
-#define ORBISCAST_TRIGGER_CLOSE "/data/orbiscast/trigger_close"
+#define ORBISCAST_PLUGIN_LOG "/data/GoldHEN/orbiscast_plugin.log"
+#define ORBISCAST_TRIGGER_OVERLAY "/data/GoldHEN/orbiscast_trigger_overlay"
+#define ORBISCAST_TRIGGER_TOGGLE "/data/GoldHEN/orbiscast_trigger_toggle"
+#define ORBISCAST_TRIGGER_CLOSE "/data/GoldHEN/orbiscast_trigger_close"
 #define ORBISCAST_HTTP_PORT_BASE 7520
 #define ORBISCAST_HTTP_PORT_SCAN 10
 #define ORBISCAST_UDP_PORT 7521
@@ -44,7 +45,7 @@
 ATTR_PUBLIC const char *g_pluginName = "orbiscast_audio_tap";
 ATTR_PUBLIC const char *g_pluginDesc = "OrbisCast game audio tap, hotkey toggle, and in-game broadcast overlay";
 ATTR_PUBLIC const char *g_pluginAuth = "OrbisCast";
-ATTR_PUBLIC uint32_t g_pluginVersion = 0x00000400;
+ATTR_PUBLIC uint32_t g_pluginVersion = 0x00000500;
 
 typedef int32_t (*audio_open_fn)(int32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t);
 typedef int32_t (*audio_close_fn)(int32_t);
@@ -94,18 +95,20 @@ struct sockaddr_in_orbis {
   char sin_zero[8];
 };
 
-static Detour d_open;
-static Detour d_close;
-static Detour d_output;
-static Detour d_outputs;
-static Detour d_pad_state;
-static Detour d_pad_read;
-static int g_hooked_open = 0;
-static int g_hooked_close = 0;
-static int g_hooked_output = 0;
-static int g_hooked_outputs = 0;
-static int g_hooked_pad_state = 0;
-static int g_hooked_pad_read = 0;
+typedef struct {
+  Detour d;
+  uint8_t orig[16];
+  size_t orig_len;
+  void *custom_stub;
+  int active;
+} oc_detour_t;
+
+static oc_detour_t d_open;
+static oc_detour_t d_close;
+static oc_detour_t d_output;
+static oc_detour_t d_outputs;
+static oc_detour_t d_pad_state;
+static oc_detour_t d_pad_read;
 
 typedef struct {
   int32_t handle;
@@ -130,6 +133,7 @@ static int g_logged_audio_tap = 0;
 
 static void oc_plugin_log(const char *fmt, ...) {
   char line[256];
+  char kmsg[280];
   va_list ap;
   va_start(ap, fmt);
   int n = vsnprintf(line, sizeof(line), fmt, ap);
@@ -137,6 +141,8 @@ static void oc_plugin_log(const char *fmt, ...) {
   if (n <= 0) {
     return;
   }
+  snprintf(kmsg, sizeof(kmsg), "[OrbisCast] %s", line);
+  (void)sys_sdk_cmd(GOLDHEN_SDK_CMD_KLOG, kmsg);
   size_t len = (size_t)n >= sizeof(line) ? sizeof(line) - 1 : (size_t)n;
   int fd = sceKernelOpen(ORBISCAST_PLUGIN_LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
   if (fd >= 0) {
@@ -517,7 +523,7 @@ static void inspect_pad_buttons(OrbisPadData *data) {
 }
 
 static int32_t hook_pad_read_state(int32_t handle, OrbisPadData *data) {
-  int32_t rc = Detour_Stub(&d_pad_state, pad_read_state_fn, handle, data);
+  int32_t rc = Detour_Stub(&d_pad_state.d, pad_read_state_fn, handle, data);
   if (rc == 0 && data) {
     inspect_pad_buttons(data);
   }
@@ -525,7 +531,7 @@ static int32_t hook_pad_read_state(int32_t handle, OrbisPadData *data) {
 }
 
 static int32_t hook_pad_read(int32_t handle, OrbisPadData *data, int32_t count) {
-  int32_t rc = Detour_Stub(&d_pad_read, pad_read_fn, handle, data, count);
+  int32_t rc = Detour_Stub(&d_pad_read.d, pad_read_fn, handle, data, count);
   if (rc > 0 && data) {
     inspect_pad_buttons(&data[0]);
   }
@@ -607,7 +613,7 @@ static void tap_buffer(int32_t handle, const void *ptr) {
 }
 
 static int32_t hook_audio_open(int32_t user_id, int32_t type, int32_t index, uint32_t len, uint32_t freq, uint32_t param) {
-  int32_t h = Detour_Stub(&d_open, audio_open_fn, user_id, type, index, len, freq, param);
+  int32_t h = Detour_Stub(&d_open.d, audio_open_fn, user_id, type, index, len, freq, param);
   if (h > 0 && (type == 0 || type == 1) && freq == 48000) {
     uint32_t fmt = param & 0xffu;
     if (fmt <= 3u) {
@@ -627,7 +633,7 @@ static int32_t hook_audio_open(int32_t user_id, int32_t type, int32_t index, uin
 }
 
 static int32_t hook_audio_close(int32_t handle) {
-  int32_t rc = Detour_Stub(&d_close, audio_close_fn, handle);
+  int32_t rc = Detour_Stub(&d_close.d, audio_close_fn, handle);
   for (int i = 0; i < 16; i++) {
     if (g_ports[i].active && g_ports[i].handle == handle) {
       g_ports[i].active = 0;
@@ -638,7 +644,7 @@ static int32_t hook_audio_close(int32_t handle) {
 }
 
 static int32_t hook_audio_output(int32_t handle, const void *ptr) {
-  int32_t rc = Detour_Stub(&d_output, audio_out_fn, handle, ptr);
+  int32_t rc = Detour_Stub(&d_output.d, audio_out_fn, handle, ptr);
   if (rc >= 0) {
     tap_buffer(handle, ptr);
   }
@@ -646,7 +652,7 @@ static int32_t hook_audio_output(int32_t handle, const void *ptr) {
 }
 
 static int32_t hook_audio_outputs(OrbisAudioOutOutputParam *param, uint32_t num) {
-  int32_t rc = Detour_Stub(&d_outputs, audio_outs_fn, param, num);
+  int32_t rc = Detour_Stub(&d_outputs.d, audio_outs_fn, param, num);
   if (rc >= 0 && param && num > 0) {
     for (uint32_t i = 0; i < num; i++) {
       tap_buffer(param[i].handle, param[i].pointer);
@@ -655,57 +661,158 @@ static int32_t hook_audio_outputs(OrbisAudioOutOutputParam *param, uint32_t num)
   return rc;
 }
 
-static int prologue_safe_for_x64_detour(const uint8_t *code, const char **reason) {
+static int find_loaded_symbol(const char *sym, void **out_addr) {
+  OrbisKernelModule list[256];
+  size_t count = 0;
+  *out_addr = NULL;
+  if (orbis_syscall(592, list, (size_t)256, &count) != 0 || count == 0) {
+    if (sceKernelGetModuleList(list, 256, &count) != 0 || count == 0) {
+      return 0;
+    }
+  }
+  if (count > 256) {
+    count = 256;
+  }
+  for (size_t i = 0; i < count; i++) {
+    void *a = NULL;
+    if (sceKernelDlsym(list[i], sym, &a) == 0 && a) {
+      *out_addr = a;
+      return 1;
+    }
+    a = NULL;
+    if (sys_dynlib_dlsym((int)list[i], sym, &a) == 0 && a) {
+      *out_addr = a;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int install_detour(oc_detour_t *od, const char *name, void *target, void *hook) {
+  if (!target) {
+    return 0;
+  }
+  memset(od, 0, sizeof(*od));
+  const uint8_t *fn = (const uint8_t *)target;
+  /* Inspect instructions DetourMode_x32 will copy (>= 5 bytes). Detour.c copies them
+   * verbatim into StubPtr (~6 GiB away) without relocating RIP-relative displacements:
+   * - Tail-call E9 rel32 (sceAudioOutClose, scePadReadState, scePadRead): rewrite to jmp64.
+   * - Single RIP-relative disp32 (sceAudioOutOutput): relocate into a heap stub (within +-2 GiB). */
   size_t off = 0;
-  while (off < 14) {
+  int has_tail_e9 = 0;
+  size_t e9_off = 0;
+  uint64_t e9_target = 0;
+  int has_rip_rel = 0;
+  size_t rip_disp_off = 0;
+  size_t rip_insn_end_off = 0;
+  uint64_t rip_abs_addr = 0;
+
+  while (off < 5) {
     hde64s hs;
     memset(&hs, 0, sizeof(hs));
-    unsigned int len = hde64_disasm(code + off, &hs);
+    unsigned int len = hde64_disasm(fn + off, &hs);
     if ((hs.flags & F_ERROR) || len == 0) {
-      *reason = "disasm_error";
+      oc_plugin_log("hook: skip %s (disasm_err)\n", name);
       return 0;
     }
-    if (hs.flags & F_RELATIVE) {
-      *reason = "relative_branch";
-      return 0;
+    if (hs.opcode == 0xE9 && len == 5 && off + len >= 5) {
+      int32_t rel = 0;
+      memcpy(&rel, fn + off + 1, sizeof(rel));
+      has_tail_e9 = 1;
+      e9_off = off;
+      e9_target = (uint64_t)(uintptr_t)(fn + off + 5) + (int64_t)rel;
+      off += len;
+      break;
     }
-    if ((hs.flags & F_MODRM) && hs.modrm_mod == 0 && hs.modrm_rm == 5) {
-      *reason = "rip_relative";
-      return 0;
+    if ((hs.flags & F_MODRM) && hs.modrm_mod == 0 && hs.modrm_rm == 5 && (hs.flags & F_DISP32) && !has_rip_rel) {
+      unsigned int imm_bytes = (hs.flags & F_IMM64) ? 8u
+                             : (hs.flags & F_IMM32) ? 4u
+                             : (hs.flags & F_IMM16) ? 2u
+                             : (hs.flags & F_IMM8)  ? 1u
+                                                    : 0u;
+      if (len >= 4u + imm_bytes) {
+        has_rip_rel = 1;
+        rip_disp_off = off + (len - 4u - imm_bytes);
+        rip_insn_end_off = off + len;
+        rip_abs_addr = (uint64_t)(uintptr_t)(fn + off + len) + (int64_t)(int32_t)hs.disp.disp32;
+        off += len;
+        continue;
+      }
     }
-    if (hs.opcode == 0xC2 || hs.opcode == 0xC3 || hs.opcode == 0xCA || hs.opcode == 0xCB || hs.opcode == 0xCC) {
-      *reason = "short_fn";
+    if ((hs.flags & F_RELATIVE) || ((hs.flags & F_MODRM) && hs.modrm_mod == 0 && hs.modrm_rm == 5)) {
+      oc_plugin_log("hook: skip %s (rel_insn op=%02x off=%u)\n", name, (unsigned)hs.opcode, (unsigned)off);
       return 0;
     }
     off += len;
   }
+
+  if (off > sizeof(od->orig)) {
+    oc_plugin_log("hook: skip %s (prologue %u > 16)\n", name, (unsigned)off);
+    return 0;
+  }
+  memcpy(od->orig, fn, off);
+  od->orig_len = off;
+
+  void *near_stub = NULL;
+  if (has_rip_rel) {
+    near_stub = malloc(off + 14);
+    if (!near_stub) {
+      oc_plugin_log("hook: skip %s (stub malloc failed)\n", name);
+      return 0;
+    }
+    uint64_t stub_insn_end = (uint64_t)(uintptr_t)near_stub + rip_insn_end_off;
+    int64_t new_disp = (int64_t)(rip_abs_addr - stub_insn_end);
+    if (new_disp < -2147483648LL || new_disp > 2147483647LL) {
+      free(near_stub);
+      oc_plugin_log("hook: skip %s (rip_rel out of range)\n", name);
+      return 0;
+    }
+    memcpy(near_stub, fn, off);
+    int32_t d32 = (int32_t)new_disp;
+    memcpy((uint8_t *)near_stub + rip_disp_off, &d32, sizeof(d32));
+    uint8_t j64[14] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0};
+    uint64_t resume = (uint64_t)(uintptr_t)(fn + off);
+    memcpy(j64 + 6, &resume, sizeof(resume));
+    memcpy((uint8_t *)near_stub + off, j64, sizeof(j64));
+    sceKernelMprotect(near_stub, off + 14, VM_PROT_ALL);
+  }
+
+  Detour_Construct(&od->d, DetourMode_x32);
+  if (Detour_DetourFunction(&od->d, (uint64_t)target, hook) == NULL) {
+    if (near_stub) free(near_stub);
+    oc_plugin_log("hook: detour32 failed for %s (%p)\n", name, target);
+    return 0;
+  }
+  if (near_stub) {
+    sceKernelMunmap(od->d.StubPtr, od->d.StubSize);
+    od->d.StubPtr = near_stub;
+    od->custom_stub = near_stub;
+  } else if (has_tail_e9 && od->d.StubPtr && e9_off + 14 <= od->d.StubSize) {
+    uint8_t j64[14] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0};
+    memcpy(j64 + 6, &e9_target, sizeof(e9_target));
+    sceKernelMprotect(od->d.StubPtr, od->d.StubSize, VM_PROT_ALL);
+    memcpy((uint8_t *)od->d.StubPtr + e9_off, j64, sizeof(j64));
+  }
+  od->active = 1;
   return 1;
 }
 
-static int install_detour(Detour *d, const char *name, void *target, void *hook) {
-  if (!target) {
-    return 0;
+static void remove_detour(oc_detour_t *od) {
+  if (!od->active) {
+    return;
   }
-  const uint8_t *fn = (const uint8_t *)target;
-  for (int hops = 0; hops < 2 && fn[0] == 0xE9; hops++) {
-    int32_t rel = 0;
-    memcpy(&rel, fn + 1, sizeof(rel));
-    fn = fn + 5 + (int64_t)rel;
+  if (od->d.FunctionPtr && od->orig_len > 0) {
+    sceKernelMprotect(od->d.FunctionPtr, od->orig_len, VM_PROT_ALL);
+    memcpy(od->d.FunctionPtr, od->orig, od->orig_len);
   }
-  const char *reason = NULL;
-  if (!prologue_safe_for_x64_detour(fn, &reason)) {
-    oc_plugin_log("hook: skip %s (%s) bytes=%02x %02x %02x %02x %02x %02x %02x %02x\n",
-                  name, reason, fn[0], fn[1], fn[2], fn[3], fn[4], fn[5], fn[6], fn[7]);
-    return 0;
+  if (od->custom_stub) {
+    free(od->custom_stub);
+    od->custom_stub = NULL;
+  } else if (od->d.StubPtr) {
+    sceKernelMunmap(od->d.StubPtr, od->d.StubSize);
   }
-  /* Always use 64-bit absolute jumps: DetourMode_x32 allocates its trampoline via
-   * malloc() on the heap and truncates >2 GiB ASLR deltas into a broken rel32 E9 jump. */
-  Detour_Construct(d, DetourMode_x64);
-  if (Detour_DetourFunction(d, (uint64_t)fn, hook) != NULL) {
-    return 1;
-  }
-  oc_plugin_log("hook: detour64 failed for %s\n", name);
-  return 0;
+  od->d.StubPtr = NULL;
+  od->active = 0;
 }
 
 int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
@@ -719,43 +826,29 @@ int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
   if (!title_is_retail_game()) {
     return 0;
   }
-  (void)sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
-  int32_t mod = sceKernelLoadStartModule("libSceAudioOut.sprx", 0, NULL, 0, NULL, NULL);
-  if (mod < 0) {
-    mod = sceKernelLoadStartModule("/system/common/lib/libSceAudioOut.sprx", 0, NULL, 0, NULL, NULL);
+  void *fn_open = NULL, *fn_close = NULL, *fn_out = NULL, *fn_outs = NULL;
+  void *fn_ps = NULL, *fn_pr = NULL;
+  if (find_loaded_symbol("sceAudioOutOpen", &fn_open)) {
+    install_detour(&d_open, "sceAudioOutOpen", fn_open, (void *)hook_audio_open);
   }
-  if (mod >= 0) {
-    void *fn_open = NULL;
-    void *fn_close = NULL;
-    void *fn_out = NULL;
-    void *fn_outs = NULL;
-    sceKernelDlsym(mod, "sceAudioOutOpen", &fn_open);
-    sceKernelDlsym(mod, "sceAudioOutClose", &fn_close);
-    sceKernelDlsym(mod, "sceAudioOutOutput", &fn_out);
-    sceKernelDlsym(mod, "sceAudioOutOutputs", &fn_outs);
-    g_hooked_open = install_detour(&d_open, "sceAudioOutOpen", fn_open, (void *)hook_audio_open);
-    g_hooked_close = install_detour(&d_close, "sceAudioOutClose", fn_close, (void *)hook_audio_close);
-    g_hooked_output = install_detour(&d_output, "sceAudioOutOutput", fn_out, (void *)hook_audio_output);
-    g_hooked_outputs = install_detour(&d_outputs, "sceAudioOutOutputs", fn_outs, (void *)hook_audio_outputs);
+  if (find_loaded_symbol("sceAudioOutClose", &fn_close)) {
+    install_detour(&d_close, "sceAudioOutClose", fn_close, (void *)hook_audio_close);
   }
-
-  (void)sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_PAD);
-  int32_t pad_mod = sceKernelLoadStartModule("libScePad.sprx", 0, NULL, 0, NULL, NULL);
-  if (pad_mod < 0) {
-    pad_mod = sceKernelLoadStartModule("/system/common/lib/libScePad.sprx", 0, NULL, 0, NULL, NULL);
+  if (find_loaded_symbol("sceAudioOutOutput", &fn_out)) {
+    install_detour(&d_output, "sceAudioOutOutput", fn_out, (void *)hook_audio_output);
   }
-  if (pad_mod >= 0) {
-    void *fn_ps = NULL;
-    void *fn_pr = NULL;
-    sceKernelDlsym(pad_mod, "scePadReadState", &fn_ps);
-    sceKernelDlsym(pad_mod, "scePadRead", &fn_pr);
-    g_hooked_pad_state = install_detour(&d_pad_state, "scePadReadState", fn_ps, (void *)hook_pad_read_state);
-    g_hooked_pad_read = install_detour(&d_pad_read, "scePadRead", fn_pr, (void *)hook_pad_read);
+  if (find_loaded_symbol("sceAudioOutOutputs", &fn_outs)) {
+    install_detour(&d_outputs, "sceAudioOutOutputs", fn_outs, (void *)hook_audio_outputs);
   }
-  ensure_worker_started();
+  if (find_loaded_symbol("scePadReadState", &fn_ps)) {
+    install_detour(&d_pad_state, "scePadReadState", fn_ps, (void *)hook_pad_read_state);
+  }
+  if (find_loaded_symbol("scePadRead", &fn_pr)) {
+    install_detour(&d_pad_read, "scePadRead", fn_pr, (void *)hook_pad_read);
+  }
   oc_plugin_log("load: audio=%d/%d/%d/%d pad=%d/%d\n",
-                g_hooked_open, g_hooked_close, g_hooked_output, g_hooked_outputs,
-                g_hooked_pad_state, g_hooked_pad_read);
+                d_open.active, d_close.active, d_output.active, d_outputs.active,
+                d_pad_state.active, d_pad_read.active);
   return 0;
 }
 
@@ -769,12 +862,12 @@ int32_t ATTR_PUBLIC plugin_unload(int32_t argc, const char *argv[]) {
       __atomic_store_n(&g_worker_started, 0, __ATOMIC_RELEASE);
     }
   }
-  if (g_hooked_pad_read) Detour_Destroy(&d_pad_read);
-  if (g_hooked_pad_state) Detour_Destroy(&d_pad_state);
-  if (g_hooked_outputs) Detour_Destroy(&d_outputs);
-  if (g_hooked_output) Detour_Destroy(&d_output);
-  if (g_hooked_close) Detour_Destroy(&d_close);
-  if (g_hooked_open) Detour_Destroy(&d_open);
+  remove_detour(&d_pad_read);
+  remove_detour(&d_pad_state);
+  remove_detour(&d_outputs);
+  remove_detour(&d_output);
+  remove_detour(&d_close);
+  remove_detour(&d_open);
   return 0;
 }
 
