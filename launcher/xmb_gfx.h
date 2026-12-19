@@ -7,6 +7,23 @@
 #define OC_FB_W 1920
 #define OC_FB_H 1080
 
+static inline uint32_t oc_with_alpha(uint32_t col, float alpha01) {
+  if (alpha01 <= 0.0f) return col & 0x00FFFFFFu;
+  if (alpha01 >= 1.0f) return col;
+  uint32_t a = (uint32_t)((float)((col >> 24) & 0xFFu) * alpha01);
+  return (a << 24) | (col & 0x00FFFFFFu);
+}
+
+static inline uint32_t oc_lerp_color(uint32_t c0, uint32_t c1, float t) {
+  if (t <= 0.0f) return c0;
+  if (t >= 1.0f) return c1;
+  uint32_t a = (uint32_t)((float)((c0 >> 24) & 0xFFu) + ((float)((c1 >> 24) & 0xFFu) - (float)((c0 >> 24) & 0xFFu)) * t);
+  uint32_t r = (uint32_t)((float)((c0 >> 16) & 0xFFu) + ((float)((c1 >> 16) & 0xFFu) - (float)((c0 >> 16) & 0xFFu)) * t);
+  uint32_t g = (uint32_t)((float)((c0 >> 8) & 0xFFu) + ((float)((c1 >> 8) & 0xFFu) - (float)((c0 >> 8) & 0xFFu)) * t);
+  uint32_t b = (uint32_t)((float)(c0 & 0xFFu) + ((float)(c1 & 0xFFu) - (float)(c0 & 0xFFu)) * t);
+  return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
 static inline uint32_t oc_blend(uint32_t dst, uint32_t src, uint8_t alpha) {
   if (alpha == 255) return src | 0xFF000000u;
   if (alpha == 0) return dst;

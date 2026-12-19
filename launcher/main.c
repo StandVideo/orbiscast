@@ -547,15 +547,39 @@ static int build_rows(int cat, uint16_t port, const oc_state_t *st, oc_row_t *ro
   return n;
 }
 
+typedef struct {
+  float cat_pos;
+  float focus_idx;
+  float list_slide_x;
+  float list_alpha;
+  float toast_alpha;
+  uint32_t frame_tick;
+} oc_anim_t;
+
+static float oc_absf(float v) { return v < 0.0f ? -v : v; }
+
 static void render_xmb(uint32_t *fb,
                        uint16_t port,
                        int cat,
                        int item,
                        int enter_cross,
                        const oc_state_t *st,
-                       const char *toast) {
+                       const char *toast,
+                       const oc_anim_t *anim) {
   /* Deep dark Sony-style background */
   oc_fill_rect(fb, 0, 0, OC_FB_W, OC_FB_H, 0xFF08090Au);
+
+  /* Gently breathing ambient orbital rings (bottom-right) */
+  int drift = (int)((anim->frame_tick / 3u) % 80u);
+  int wave = drift < 40 ? drift - 20 : 60 - drift;
+  int ox = 1690 + wave / 2;
+  int oy = 760 - wave / 3;
+  oc_fill_circle(fb, ox, oy, 130, 0xFF111317u);
+  oc_stroke_circle(fb, ox, oy, 132, 2, 0x16FFFFFFu);
+  oc_stroke_circle(fb, ox, oy, 230 + wave / 2, 2, 0x12FFFFFFu);
+  oc_stroke_circle(fb, ox, oy, 350 - wave / 2, 2, 0x0CFFFFFFu);
+  oc_stroke_circle(fb, ox, oy, 490 + wave / 3, 2, 0x08FFFFFFu);
+
   /* Subtle top/bottom ambient bands */
   oc_fill_rect(fb, 0, 0, OC_FB_W, 140, 0xFF0D0F12u);
   oc_fill_rect(fb, 0, OC_FB_H - 96, OC_FB_W, 96, 0xFF0C0E11u);
@@ -608,57 +632,75 @@ static void render_xmb(uint32_t *fb,
   int hw = oc_text_width(hint, 2);
   oc_draw_text(fb, px - hw - 36, 62, hint, 2, 0xFF8A8F98u);
 
-  /* Horizontal XMB category ribbon */
-  int base_x = 340;
-  int tab_y = 196;
-  int tab_w = 240;
-  int tab_gap = 20;
+  /* Sony XMB gliding horizontal category ribbon (active category smoothly glides to anchor X=340) */
+  int anchor_x = 340;
+  int tab_base_y = 192;
+  int tab_step = 264;
   for (int i = 0; i < 5; i++) {
-    int tx = base_x + i * (tab_w + tab_gap);
-    int active = (i == cat);
-    uint32_t bg = active ? 0xFF26272Bu : 0xFF121316u;
-    uint32_t fg = active ? 0xFFF7F8F8u : 0xFF7D828Cu;
-    oc_fill_round_rect(fb, tx, tab_y, tab_w, 72, 16, bg);
-    if (active) {
-      oc_stroke_round_rect(fb, tx, tab_y, tab_w, 72, 16, 2, 0xB3FFFFFFu);
+    float rel = (float)i - anim->cat_pos;
+    float dist = oc_absf(rel);
+    float focus_t = dist < 1.0f ? (1.0f - dist) : 0.0f;
+    int tw_box = 220 + (int)(28.0f * focus_t);
+    int th_box = 62 + (int)(16.0f * focus_t);
+    int tx = anchor_x + (int)(rel * (float)tab_step) + (248 - tw_box) / 2;
+    int ty = tab_base_y + (78 - th_box) / 2;
+    if (tx + tw_box < 40 || tx > OC_FB_W - 40) continue;
+
+    uint32_t bg = oc_lerp_color(0xFF111216u, 0xFF282A30u, focus_t);
+    uint32_t fg = oc_lerp_color(0xFF6B707Au, 0xFFF7F8F8u, focus_t);
+    oc_fill_round_rect(fb, tx, ty, tw_box, th_box, 16, bg);
+    if (focus_t > 0.08f) {
+      oc_stroke_round_rect(fb, tx, ty, tw_box, th_box, 16, 2, oc_with_alpha(0xD0FFFFFFu, focus_t));
     }
-    int tw = oc_text_width(k_cats[i], 2);
-    oc_draw_text(fb, tx + (tab_w - tw) / 2, tab_y + 28, k_cats[i], 2, fg);
+    int label_w = oc_text_width(k_cats[i], 2);
+    oc_draw_text(fb, tx + (tw_box - label_w) / 2, ty + (th_box - 16) / 2, k_cats[i], 2, fg);
   }
 
-  /* Vertical XMB items list */
+  /* Vertical XMB items list with gliding focus pill & category slide-in */
   oc_row_t rows[8];
   int nrows = build_rows(cat, port, st, rows);
   if (item >= nrows) item = nrows - 1;
   if (item < 0) item = 0;
 
-  int list_x = 340;
+  int list_x = 340 + (int)anim->list_slide_x;
   int list_y = 324;
   int list_w = 1240;
   int row_h = 112;
   int row_gap = 18;
+  int row_step = row_h + row_gap;
+  float la = anim->list_alpha;
+
+  /* Draw subtle row backplates */
   for (int i = 0; i < nrows; i++) {
-    int ry = list_y + i * (row_h + row_gap);
-    int focused = (i == item);
-    uint32_t bg = 0xFF111215u;
-    uint32_t title_col = rows[i].disabled ? 0xFF6B7079u : 0xFFF7F8F8u;
-    uint32_t sub_col = 0xFF8A8F98u;
-    uint32_t val_col = 0xFFD0D6E0u;
-    if (focused) {
-      if (rows[i].primary && !rows[i].disabled) {
-        bg = 0xFFF7F8F8u;
-        title_col = 0xFF08090Au;
-        sub_col = 0xFF3A3D42u;
-        val_col = 0xFF08090Au;
-      } else {
-        bg = 0xFF1F2023u;
-        sub_col = 0xFFD0D6E0u;
-      }
-    }
-    oc_fill_round_rect(fb, list_x, ry, list_w, row_h, 18, bg);
-    if (focused && !(rows[i].primary && !rows[i].disabled)) {
-      oc_stroke_round_rect(fb, list_x, ry, list_w, row_h, 18, 3, 0xCCFFFFFFu);
-    }
+    int ry = list_y + i * row_step;
+    oc_fill_round_rect(fb, list_x, ry, list_w, row_h, 18, oc_with_alpha(0xFF111215u, la));
+  }
+
+  /* Draw smoothly gliding focus highlight pill */
+  int fy = list_y + (int)(anim->focus_idx * (float)row_step);
+  int cur_primary = rows[item].primary && !rows[item].disabled;
+  uint32_t pill_fill = cur_primary ? 0xFFF7F8F8u : 0xFF1F2023u;
+  oc_fill_round_rect(fb, list_x, fy, list_w, row_h, 18, oc_with_alpha(pill_fill, la));
+  if (!cur_primary) {
+    oc_stroke_round_rect(fb, list_x, fy, list_w, row_h, 18, 3, oc_with_alpha(0xCCFFFFFFu, la));
+  }
+
+  /* Draw row typography with smooth proximity highlight */
+  for (int i = 0; i < nrows; i++) {
+    int ry = list_y + i * row_step;
+    float d = oc_absf((float)i - anim->focus_idx);
+    float ft = d < 1.0f ? (1.0f - d) : 0.0f;
+    uint32_t base_title = rows[i].disabled ? 0xFF6B7079u : 0xFFF7F8F8u;
+    uint32_t base_sub = 0xFF8A8F98u;
+    uint32_t base_val = 0xFF9EA4AEu;
+    uint32_t foc_title = (rows[i].primary && !rows[i].disabled) ? 0xFF08090Au : base_title;
+    uint32_t foc_sub = (rows[i].primary && !rows[i].disabled) ? 0xFF3A3D42u : 0xFFD0D6E0u;
+    uint32_t foc_val = (rows[i].primary && !rows[i].disabled) ? 0xFF08090Au : 0xFFF7F8F8u;
+
+    uint32_t title_col = oc_with_alpha(oc_lerp_color(base_title, foc_title, ft), la);
+    uint32_t sub_col = oc_with_alpha(oc_lerp_color(base_sub, foc_sub, ft), la);
+    uint32_t val_col = oc_with_alpha(oc_lerp_color(base_val, foc_val, ft), la);
+
     oc_draw_text(fb, list_x + 36, ry + 22, rows[i].title, 3, title_col);
     oc_draw_text(fb, list_x + 36, ry + 66, rows[i].sub, 2, sub_col);
     if (rows[i].val[0]) {
@@ -667,9 +709,10 @@ static void render_xmb(uint32_t *fb,
     }
   }
 
-  /* Toast message */
-  if (toast && toast[0]) {
-    oc_draw_text(fb, list_x, OC_FB_H - 148, toast, 2, 0xFFF7F8F8u);
+  /* Smoothly fading & rising toast message */
+  if (toast && toast[0] && anim->toast_alpha > 0.02f) {
+    int ty = OC_FB_H - 148 + (int)((1.0f - anim->toast_alpha) * 14.0f);
+    oc_draw_text(fb, 340, ty, toast, 2, oc_with_alpha(0xFFF7F8F8u, anim->toast_alpha));
   }
 
   /* Footer bar with dynamic system Enter/Cancel button icons */
@@ -764,15 +807,13 @@ int main(void) {
   uint32_t prev_btn = 0;
   int prev_dir = 0;
   uint64_t next_dir_ms = 0;
+  oc_anim_t anim = {.cat_pos = 0.0f, .focus_idx = 0.0f, .list_slide_x = 0.0f, .list_alpha = 1.0f, .toast_alpha = 0.0f, .frame_tick = 0};
 
   for (;;) {
     uint64_t now = oc_now_ms();
     if (now >= next_poll) {
       poll_daemon((uint16_t)daemon_port, &st);
       next_poll = now + 1000;
-    }
-    if (toast[0] && now >= toast_until) {
-      toast[0] = '\0';
     }
 
     OrbisPadData pad;
@@ -792,10 +833,10 @@ int main(void) {
       if (dir != 0) {
         if (dir != prev_dir) {
           fire_dir = dir;
-          next_dir_ms = now + 280;
+          next_dir_ms = now + 260;
         } else if (now >= next_dir_ms) {
           fire_dir = dir;
-          next_dir_ms = now + 140;
+          next_dir_ms = now + 130;
         }
       }
       prev_dir = dir;
@@ -804,10 +845,23 @@ int main(void) {
       int nrows = build_rows(cat, (uint16_t)daemon_port, &st, rows);
       if (item >= nrows) item = nrows - 1;
 
-      if (fire_dir == 1 && cat > 0) { cat--; item = 0; }
-      else if (fire_dir == 2 && cat < 4) { cat++; item = 0; }
-      else if (fire_dir == 3 && item > 0) { item--; }
-      else if (fire_dir == 4 && item + 1 < nrows) { item++; }
+      if (fire_dir == 1 && cat > 0) {
+        cat--;
+        item = 0;
+        anim.focus_idx = 0.0f;
+        anim.list_slide_x = -56.0f;
+        anim.list_alpha = 0.0f;
+      } else if (fire_dir == 2 && cat < 4) {
+        cat++;
+        item = 0;
+        anim.focus_idx = 0.0f;
+        anim.list_slide_x = 56.0f;
+        anim.list_alpha = 0.0f;
+      } else if (fire_dir == 3 && item > 0) {
+        item--;
+      } else if (fire_dir == 4 && item + 1 < nrows) {
+        item++;
+      }
 
       if (pressed & cancel_mask) {
         break;
@@ -845,8 +899,25 @@ int main(void) {
       }
     }
 
+    /* Advance 60fps exponential ease-out animations */
+    anim.frame_tick++;
+    anim.cat_pos += ((float)cat - anim.cat_pos) * 0.22f;
+    if (oc_absf((float)cat - anim.cat_pos) < 0.002f) anim.cat_pos = (float)cat;
+    anim.focus_idx += ((float)item - anim.focus_idx) * 0.26f;
+    if (oc_absf((float)item - anim.focus_idx) < 0.002f) anim.focus_idx = (float)item;
+    anim.list_slide_x *= 0.74f;
+    if (oc_absf(anim.list_slide_x) < 0.4f) anim.list_slide_x = 0.0f;
+    anim.list_alpha += (1.0f - anim.list_alpha) * 0.24f;
+    if (anim.list_alpha > 0.99f) anim.list_alpha = 1.0f;
+    float toast_target = (toast[0] && now < toast_until) ? 1.0f : 0.0f;
+    anim.toast_alpha += (toast_target - anim.toast_alpha) * 0.22f;
+    if (toast_target == 0.0f && anim.toast_alpha < 0.02f) {
+      anim.toast_alpha = 0.0f;
+      toast[0] = '\0';
+    }
+
     uint32_t *fb = video_backbuffer();
-    render_xmb(fb, (uint16_t)daemon_port, cat, item, enter_cross, &st, toast);
+    render_xmb(fb, (uint16_t)daemon_port, cat, item, enter_cross, &st, toast, &anim);
     video_present();
     usleep(16667);
   }
