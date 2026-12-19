@@ -331,38 +331,45 @@ static void show_notice(int32_t user_id, const char *text) {
   sceMsgDialogTerminate();
 }
 
-/* Minimal JSON extractors for daemon status payloads */
-static int json_get_bool(const char *j, const char *key, int def) {
+/* Minimal whitespace-tolerant JSON extractors (handles both compact and pretty-printed Google/Twitch JSON) */
+static const char *json_find_val(const char *j, const char *key) {
+  if (!j || !key) return NULL;
   char pat[64];
-  snprintf(pat, sizeof(pat), "\"%s\":", key);
-  const char *p = strstr(j, pat);
+  int plen = snprintf(pat, sizeof(pat), "\"%s\"", key);
+  if (plen <= 0) return NULL;
+  const char *p = j;
+  while ((p = strstr(p, pat)) != NULL) {
+    p += plen;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p == ':') {
+      p++;
+      while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+      return p;
+    }
+  }
+  return NULL;
+}
+
+static int json_get_bool(const char *j, const char *key, int def) {
+  const char *p = json_find_val(j, key);
   if (!p) return def;
-  p += strlen(pat);
-  while (*p == ' ') p++;
   if (strncmp(p, "true", 4) == 0) return 1;
   if (strncmp(p, "false", 5) == 0) return 0;
   return def;
 }
 
 static uint64_t json_get_u64(const char *j, const char *key, uint64_t def) {
-  char pat[64];
-  snprintf(pat, sizeof(pat), "\"%s\":", key);
-  const char *p = strstr(j, pat);
-  if (!p) return def;
-  p += strlen(pat);
-  while (*p == ' ') p++;
-  if (*p < '0' || *p > '9') return def;
+  const char *p = json_find_val(j, key);
+  if (!p || *p < '0' || *p > '9') return def;
   return strtoull(p, NULL, 10);
 }
 
 static void json_get_str(const char *j, const char *key, char *out, size_t cap) {
   if (!out || cap == 0) return;
   out[0] = '\0';
-  char pat[64];
-  snprintf(pat, sizeof(pat), "\"%s\":\"", key);
-  const char *p = strstr(j, pat);
-  if (!p) return;
-  p += strlen(pat);
+  const char *p = json_find_val(j, key);
+  if (!p || *p != '"') return;
+  p++;
   size_t i = 0;
   while (*p && *p != '"' && i + 1 < cap) {
     if (*p == '\\' && p[1]) p++;
@@ -505,10 +512,8 @@ static void json_escape_str(const char *src, char *dst, size_t cap) {
 static void json_get_nested_str(const char *j, const char *obj_key, const char *sub_key, char *out, size_t cap) {
   if (!out || cap == 0) return;
   out[0] = '\0';
-  char pat[64];
-  snprintf(pat, sizeof(pat), "\"%s\":{", obj_key);
-  const char *p = strstr(j, pat);
-  if (!p) return;
+  const char *p = json_find_val(j, obj_key);
+  if (!p || *p != '{') return;
   const char *end = strchr(p, '}');
   if (!end) return;
   size_t len = (size_t)(end - p + 1);

@@ -140,6 +140,7 @@ static OrbisPthread g_worker;
 static volatile int g_action = ACTION_NONE;
 static uint64_t g_hold_start_us = 0;
 static uint32_t g_hold_combo = 0;
+static int g_hold_fired = 0;
 static uint64_t g_cooldown_until_us = 0;
 static uint16_t g_daemon_port = 0;
 static volatile int g_audio_tapped = 0;
@@ -523,10 +524,10 @@ static void *udp_worker(void *arg) {
     while (g_tail != g_head) {
       uint32_t idx = g_tail % RING_SLOTS;
       if (g_streaming && sock >= 0 && p_net_sendto && g_ring[idx].len > 0) {
-        (void)p_net_sendto(sock, g_ring[idx].buf, g_ring[idx].len, 0, &dst, sizeof(dst));
+        int sr = p_net_sendto(sock, g_ring[idx].buf, g_ring[idx].len, 0, &dst, sizeof(dst));
         if (!g_logged_audio_tap && g_audio_tapped) {
           g_logged_audio_tap = 1;
-          oc_plugin_log("audio: first UDP PCM packet sent len=%u\n", (unsigned)g_ring[idx].len);
+          oc_plugin_log("audio: first UDP PCM packet sent len=%u rc=%d\n", (unsigned)g_ring[idx].len, sr);
         }
       }
       g_tail++;
@@ -571,9 +572,13 @@ static void inspect_pad_buttons(OrbisPadData *data) {
   if (!matched) {
     g_hold_combo = 0;
     g_hold_start_us = 0;
+    g_hold_fired = 0;
     return;
   }
   data->buttons &= ~matched;
+  if (g_hold_fired) {
+    return;
+  }
   uint64_t now = sceKernelGetProcessTime();
   if (now < g_cooldown_until_us) {
     return;
@@ -585,6 +590,7 @@ static void inspect_pad_buttons(OrbisPadData *data) {
   }
   if (now - g_hold_start_us >= HOLD_THRESHOLD_US) {
     g_cooldown_until_us = now + COOLDOWN_US;
+    g_hold_fired = 1;
     g_hold_combo = 0;
     g_hold_start_us = 0;
     ensure_worker_started();
