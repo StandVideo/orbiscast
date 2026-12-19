@@ -75,7 +75,7 @@ static void video_present_ram(const uint32_t *ram_fb) {
   for (int guard = 0; guard < 40; guard++) {
     memset(&fs, 0, sizeof(fs));
     if (sceVideoOutGetFlipStatus(g_video.handle, &fs) != 0) break;
-    if (fs.count < 2) break;
+    if (fs.numFlipPending == 0) break;
     usleep(500);
   }
   if (ram_fb) {
