@@ -15,6 +15,9 @@
 
 #define ORBISCAST_STATE_PATH "/data/orbiscast/streaming"
 #define ORBISCAST_PLUGIN_LOG "/data/orbiscast/plugin.log"
+#define ORBISCAST_TRIGGER_OVERLAY "/data/orbiscast/trigger_overlay"
+#define ORBISCAST_TRIGGER_TOGGLE "/data/orbiscast/trigger_toggle"
+#define ORBISCAST_TRIGGER_CLOSE "/data/orbiscast/trigger_close"
 #define ORBISCAST_HTTP_PORT_BASE 7520
 #define ORBISCAST_HTTP_PORT_SCAN 10
 #define ORBISCAST_UDP_PORT 7521
@@ -368,12 +371,25 @@ static void handle_open_overlay(void) {
   oc_plugin_log("overlay: cd=0x%08x init=0x%08x user=0x%08x open=0x%08x url=%s\n",
                 (unsigned)cd_rc, (unsigned)init_rc, (unsigned)user_id, (unsigned)open_rc, overlay_url);
   if (open_rc >= 0) {
+    (void)sceKernelUnlink(ORBISCAST_TRIGGER_CLOSE);
     int st = ORBIS_COMMON_DIALOG_STATUS_RUNNING;
+    int close_requested = 0;
+    uint32_t wait_tick = 0;
     while (g_running && (st = p_wb_status()) == ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
+      if ((++wait_tick & 7u) == 0 && sceKernelUnlink(ORBISCAST_TRIGGER_CLOSE) == 0) {
+        close_requested = 1;
+        break;
+      }
       sceKernelUsleep(50000);
     }
     int close_rc = p_wb_close ? p_wb_close() : 0;
-    oc_plugin_log("overlay: finished status=%d close=0x%08x\n", st, (unsigned)close_rc);
+    if (close_requested && p_wb_close) {
+      for (int i = 0; i < 40 && g_running && p_wb_status() == ORBIS_COMMON_DIALOG_STATUS_RUNNING; i++) {
+        sceKernelUsleep(50000);
+      }
+    }
+    oc_plugin_log("overlay: finished status=%d remote_close=%d close=0x%08x\n",
+                  st, close_requested, (unsigned)close_rc);
   } else {
     oc_plugin_notify("OrbisCast · This game can't show the quick menu. Use Web Studio on your phone.");
   }
@@ -410,7 +426,14 @@ static void *udp_worker(void *arg) {
 
     if ((tick++ & 255u) == 0) {
       g_streaming = check_daemon_streaming();
-      if (sock < 0 && resolve_net_api()) {
+      if (sceKernelUnlink(ORBISCAST_TRIGGER_OVERLAY) == 0) {
+        oc_plugin_log("trigger: remote overlay\n");
+        __atomic_store_n(&g_action, ACTION_OVERLAY, __ATOMIC_RELEASE);
+      } else if (sceKernelUnlink(ORBISCAST_TRIGGER_TOGGLE) == 0) {
+        oc_plugin_log("trigger: remote toggle\n");
+        __atomic_store_n(&g_action, ACTION_TOGGLE, __ATOMIC_RELEASE);
+      }
+      if (g_streaming && sock < 0 && resolve_net_api()) {
         int s = p_net_socket("oc_audio_tap", ORBIS_NET_AF_INET, ORBIS_NET_SOCK_DGRAM, 0);
         if (s >= 0) {
           int nbio = 1;
@@ -687,6 +710,7 @@ int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
     g_hooked_pad_state = install_detour(&d_pad_state, fn_ps, (void *)hook_pad_read_state);
     g_hooked_pad_read = install_detour(&d_pad_read, fn_pr, (void *)hook_pad_read);
   }
+  ensure_worker_started();
   oc_plugin_log("load: audio=%d/%d/%d/%d pad=%d/%d\n",
                 g_hooked_open, g_hooked_close, g_hooked_output, g_hooked_outputs,
                 g_hooked_pad_state, g_hooked_pad_read);
