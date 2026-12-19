@@ -3,79 +3,87 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OrbisCast</title>
+<title>OrbisCast · Quick Menu</title>
 <style>
 html{font-size:calc(100vw / 120)}
-html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
-*{box-sizing:border-box}
-.panel{position:fixed;left:4.5rem;top:4.5rem;width:40rem;border-radius:1.25rem;background:rgba(14,15,17,.96);border:1px solid rgba(255,255,255,.1);box-shadow:0 1.5rem 3.75rem rgba(0,0,0,.5);overflow:hidden}
-.head{display:flex;align-items:center;padding:1.375rem 1.625rem;border-bottom:1px solid rgba(255,255,255,.08)}
-.head svg{width:1.875rem;height:1.875rem;margin-right:.875rem}
-.head .name{font-size:1.375rem;font-weight:600}
-.head .grow{flex:1}
-.state{display:flex;align-items:center;font-size:1.25rem;font-weight:600;color:#8A8F98;white-space:nowrap}
-.state i{width:.625rem;height:.625rem;margin-right:.625rem;border-radius:50%;background:#62666D}
-.live .state{color:#FF9B9B}.live .state i{background:#EB5757}
-.ready .state i{background:#4CB782}
-.wait .state i{background:#F2C94C}
-.rows{padding:.625rem}
-.row{display:flex;align-items:center;width:100%;min-height:4rem;margin:0;padding:0 1rem;border:0;border-radius:.75rem;background:transparent;color:#F7F8F8;font:inherit;text-align:left;cursor:pointer;outline:none}
-.row .label{width:12rem;flex:none;font-size:1.3125rem;font-weight:500;color:#D0D6E0}
-.row .value{flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-end;font-size:1.3125rem;color:#F7F8F8}
-.row .value span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.row .arrow{width:1.75rem;color:#8A8F98;text-align:center;display:none}
-[hidden]{display:none!important}
-.row input{flex:1;min-width:0;height:2.75rem;margin:0 -.8125rem 0 0;padding:0 .75rem;border:1px solid transparent;border-radius:.5rem;background:transparent;color:#F7F8F8;font:inherit;font-size:1.3125rem;text-align:right;outline:none}
-.row:focus,.row.focus{background:#1F2023;box-shadow:inset 0 0 0 2px rgba(255,255,255,.6)}
-.row:focus .arrow.on,.row.focus .arrow.on{display:block}
-.row input:focus{border-color:rgba(255,255,255,.3);background:#08090A;text-align:left}
-.row.primary .label{font-weight:700;color:#F7F8F8}
-.row.primary:focus,.row.primary.focus{background:#F7F8F8;box-shadow:none}
-.row.primary:focus .label,.row.primary.focus .label{color:#08090A}
-.row.primary:focus .value,.row.primary.focus .value{color:#3A3D42}
-.row[aria-disabled=true] .value{color:#8A8F98}
-.foot{padding:.875rem 1.625rem;border-top:1px solid rgba(255,255,255,.08);font-size:1.125rem;line-height:1.5;color:#8A8F98}
-.foot div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.foot b{color:#D0D6E0;font-weight:500}
-.keys{display:flex;align-items:center;padding:1rem 1.625rem;background:#0A0B0C;font-size:1.0625rem;color:#8A8F98}
-.keys span{display:flex;align-items:center;margin-right:1.375rem}
-.keys kbd,.keys svg{display:inline-flex;align-items:center;justify-content:center;min-width:1.875rem;height:1.875rem;margin-right:.5rem;padding:0 .5rem;border-radius:.5rem;background:#1F2023;border:1px solid rgba(255,255,255,.1);font:inherit;font-size:1rem;color:#D0D6E0}
-.keys svg{padding:0;border:0;border-radius:50%;width:1.875rem}
-.note{min-height:0;padding:0 1.625rem;font-size:1.125rem;color:#F7F8F8}
-.note:not(:empty){padding-top:.75rem;padding-bottom:.25rem}
+html,body{margin:0;height:100%;overflow:hidden;background:#08090A;color:#F7F8F8;font-family:Inter,"SST",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+*{box-sizing:border-box;cursor:none!important}
+.bg{position:fixed;left:0;top:0;width:100%;height:100%}
+.top{position:fixed;left:6rem;right:6rem;top:4rem;display:flex;align-items:center}
+.top svg{width:2.5rem;height:2.5rem;margin-right:1.25rem}
+.top .name{font-size:1.75rem;font-weight:600}
+.top .sub{margin-left:1rem;font-size:1.375rem;color:#8A8F98}
+.grow{flex:1}
+.pill{display:flex;align-items:center;padding:.625rem 1.25rem;border-radius:999px;background:#17181B;border:1px solid rgba(255,255,255,.08);color:#D0D6E0;font-size:1.375rem;font-weight:500;white-space:nowrap}
+.pill i{width:.75rem;height:.75rem;margin-right:.75rem;border-radius:50%;background:#62666D}
+.live .pill{color:#FF9B9B;background:rgba(235,87,87,.12)}.live .pill i{background:#EB5757}
+.ready .pill i{background:#4CB782}
+.wait .pill i{background:#F2C94C}
+.items{position:fixed;left:32rem;top:14rem;bottom:10.5rem;width:56rem;overflow:hidden}
+.items.more{-webkit-mask-image:linear-gradient(#000 84%,transparent);mask-image:linear-gradient(#000 84%,transparent)}
+.item{display:flex;align-items:center;width:100%;margin:0 0 .5rem;padding:1.125rem 1.75rem;border:0;border-radius:1.125rem;background:transparent;color:#F7F8F8;font:inherit;text-align:left;outline:none}
+.item .t{flex:1;min-width:0}
+.item .l{display:block;font-size:1.75rem;font-weight:600}
+.item .s{display:block;margin-top:.25rem;font-size:1.25rem;color:#8A8F98;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .v{display:flex;align-items:center;margin-left:1.5rem;font-size:1.375rem;color:#8A8F98;white-space:nowrap}
+.item .arrow{width:1.5rem;text-align:center;color:#8A8F98;visibility:hidden}
+.item.focus .arrow{visibility:visible;color:#D0D6E0}
+.item .field{display:block;margin-top:.375rem;height:2.75rem;line-height:2.75rem;padding:0 .75rem;border:1px solid rgba(255,255,255,.14);border-radius:.5rem;background:#08090A;color:#F7F8F8;font-size:1.25rem;white-space:nowrap;overflow:hidden}
+.item .field.empty{color:#62666D}
+.item.focus{background:#1F2023;box-shadow:inset 0 0 0 2px rgba(255,255,255,.7)}
+.item.focus .s,.item.focus .v{color:#D0D6E0}
+.item.primary.focus{background:#F7F8F8;box-shadow:none}
+.item.primary.focus .l{color:#08090A}
+.item.primary.focus .s,.item.primary.focus .v{color:#3A3D42}
+.item[aria-disabled=true] .l{color:#8A8F98}
+.preview{display:none;position:fixed;left:32rem;top:14rem;width:56rem}
+.typing .preview{display:block}
+.typing .items{display:none}
+.preview .l{display:block;font-size:1.375rem;color:#8A8F98}
+.preview .field{margin-top:.75rem;height:3.5rem;line-height:3.5rem;padding:0 1rem;border:1px solid rgba(255,255,255,.2);border-radius:.625rem;background:#08090A;color:#F7F8F8;font-size:1.625rem;white-space:nowrap;overflow:hidden}
+.preview .field.empty{color:#62666D}
+.catch{position:fixed;left:0;top:0;width:100%;height:100%;margin:0;padding:0;border:0;opacity:0;z-index:9}
+.note{position:fixed;left:32rem;bottom:7rem;font-size:1.375rem;color:#F7F8F8}
+.foot{position:fixed;left:6rem;right:6rem;bottom:3.5rem;display:flex;align-items:center;font-size:1.375rem;color:#8A8F98}
+.foot span{display:flex;align-items:center;margin-left:2.25rem}
+.foot .save,.typing .foot .sel,.typing .foot .back{display:none}
+.typing .foot .save{display:flex}
+.foot svg{width:2.125rem;height:2.125rem;margin-right:.75rem}
 </style>
 </head>
 <body>
-<div class="panel" id="panel">
-  <div class="head">
-    <svg aria-hidden="true" viewBox="0 0 256 256"><defs><mask id="mc" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><rect width="256" height="256" fill="#fff"/><path transform="translate(128 128) rotate(-24)" d="M-108 0 A108 38 0 0 0 108 0" stroke="#000" stroke-width="34" stroke-linecap="round" fill="none"/></mask><mask id="mb" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><rect width="256" height="256" fill="#fff"/><circle cx="128" cy="128" r="57" fill="#000"/></mask></defs><circle cx="128" cy="128" r="46" fill="#F7F8F8" mask="url(#mc)"/><g mask="url(#mb)"><path transform="translate(128 128) rotate(-24)" d="M-108 0 A108 38 0 0 1 108 0" fill="none" stroke="#F7F8F8" stroke-width="12" stroke-linecap="round"/></g><path transform="translate(128 128) rotate(-24)" d="M-108 0 A108 38 0 0 0 108 0" fill="none" stroke="#F7F8F8" stroke-width="12" stroke-linecap="round"/></svg>
-    <span class="name">OrbisCast</span><span class="grow"></span>
-    <span class="state" role="status"><i></i><span id="state">Connecting…</span></span>
-  </div>
-  <div class="note" id="note" role="status"></div>
-  <div class="rows" id="rows">
-    <button class="row primary" id="live"><span class="label" id="live-label">Go live</span><span class="value"><span id="live-value">—</span></span></button>
-    <div class="row" tabindex="-1" id="dest-row"><span class="label">Destination</span><span class="value"><span id="dest">Not set</span></span></div>
-    <label class="row" id="title-row" hidden><span class="label">Title</span><input id="title" maxlength="140" placeholder="Stream title"></label>
-    <label class="row" id="game-row" hidden><span class="label">Category</span><input id="game" placeholder="Search a game"></label>
-    <button class="row" id="res-row"><span class="label">Resolution</span><span class="value"><span class="arrow on">◀</span><span id="res">—</span><span class="arrow on">▶</span></span></button>
-    <button class="row" id="rec-row"><span class="label">Record on console</span><span class="value"><span class="arrow on">◀</span><span id="rec">Off</span><span class="arrow on">▶</span></span></button>
-    <button class="row" id="clip-row" hidden><span class="label">Clip last 30 s</span><span class="value"><span id="clip">Saves to Twitch</span></span></button>
-    <button class="row" id="close-row"><span class="label">Close</span><span class="value"><span>Back to game</span></span></button>
-  </div>
-  <div class="foot"><div id="health">—</div><div id="chat" hidden></div></div>
-  <div class="keys">
-    <span><kbd>↑↓</kbd>Move</span>
-    <span><kbd>←→</kbd>Change</span>
-    <span><svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="16" fill="#1F2023"/><path d="M11 11 L23 23 M23 11 L11 23" stroke="#D0D6E0" stroke-width="2.4" stroke-linecap="round"/></svg>Select</span>
-    <span><svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="16" fill="#1F2023"/><circle cx="17" cy="17" r="7" fill="none" stroke="#D0D6E0" stroke-width="2.4"/></svg>Close</span>
-  </div>
+<svg class="bg" aria-hidden="true" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice"><defs><radialGradient id="bg" cx="1720" cy="740" r="1400" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#18191C"/><stop offset=".6" stop-color="#0E0F11"/><stop offset="1" stop-color="#08090A"/></radialGradient><radialGradient id="sphere" cx="1650" cy="650" r="178.25" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2A2B30"/><stop offset=".7" stop-color="#16171A"/><stop offset="1" stop-color="#0F1012"/></radialGradient></defs><rect width="1920" height="1080" fill="url(#bg)"/><g><path transform="translate(1720 740) rotate(-24) scale(3.1)" d="M-108 0 A108 38 0 0 1 108 0" fill="none" stroke="#fff" stroke-opacity="0.22" stroke-width="2.5" vector-effect="non-scaling-stroke"/><path transform="translate(1720 740) rotate(-24) scale(4.495)" d="M-108 0 A108 38 0 0 1 108 0" fill="none" stroke="#fff" stroke-opacity="0.11" stroke-width="1.8" vector-effect="non-scaling-stroke"/><path transform="translate(1720 740) rotate(-24) scale(6.2)" d="M-108 0 A108 38 0 0 1 108 0" fill="none" stroke="#fff" stroke-opacity="0.06" stroke-width="1.6" vector-effect="non-scaling-stroke"/><path transform="translate(1720 740) rotate(-24) scale(8.370000000000001)" d="M-108 0 A108 38 0 0 1 108 0" fill="none" stroke="#fff" stroke-opacity="0.035" stroke-width="1.6" vector-effect="non-scaling-stroke"/></g><circle cx="1720" cy="740" r="142.6" fill="url(#sphere)"/><circle cx="1720" cy="740" r="142.6" fill="none" stroke="#fff" stroke-opacity=".07" stroke-width="1.5"/><g><path transform="translate(1720 740) rotate(-24) scale(3.1)" d="M-108 0 A108 38 0 0 0 108 0" fill="none" stroke="#fff" stroke-opacity="0.22" stroke-width="2.5" vector-effect="non-scaling-stroke"/><path transform="translate(1720 740) rotate(-24) scale(4.495)" d="M-108 0 A108 38 0 0 0 108 0" fill="none" stroke="#fff" stroke-opacity="0.11" stroke-width="1.8" vector-effect="non-scaling-stroke"/><path transform="translate(1720 740) rotate(-24) scale(6.2)" d="M-108 0 A108 38 0 0 0 108 0" fill="none" stroke="#fff" stroke-opacity="0.06" stroke-width="1.6" vector-effect="non-scaling-stroke"/><path transform="translate(1720 740) rotate(-24) scale(8.370000000000001)" d="M-108 0 A108 38 0 0 0 108 0" fill="none" stroke="#fff" stroke-opacity="0.035" stroke-width="1.6" vector-effect="non-scaling-stroke"/></g></svg>
+<div class="top" id="top">
+  <svg aria-hidden="true" viewBox="0 0 256 256"><defs><mask id="mc" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><rect width="256" height="256" fill="#fff"/><path transform="translate(128 128) rotate(-24)" d="M-108 0 A108 38 0 0 0 108 0" stroke="#000" stroke-width="34" stroke-linecap="round" fill="none"/></mask><mask id="mb" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><rect width="256" height="256" fill="#fff"/><circle cx="128" cy="128" r="57" fill="#000"/></mask></defs><circle cx="128" cy="128" r="46" fill="#F7F8F8" mask="url(#mc)"/><g mask="url(#mb)"><path transform="translate(128 128) rotate(-24)" d="M-108 0 A108 38 0 0 1 108 0" fill="none" stroke="#F7F8F8" stroke-width="12" stroke-linecap="round"/></g><path transform="translate(128 128) rotate(-24)" d="M-108 0 A108 38 0 0 0 108 0" fill="none" stroke="#F7F8F8" stroke-width="12" stroke-linecap="round"/></svg>
+  <span class="name">OrbisCast</span>
+  <span class="sub">Quick Menu</span>
+  <span class="grow"></span>
+  <span class="pill" role="status"><i></i><span id="state">Connecting…</span></span>
+</div>
+<div class="preview" id="preview"></div>
+<div class="items" id="items"></div>
+<div class="note" id="note" role="status"></div>
+<div class="foot">
+  <div id="health">—</div>
+  <span class="grow" style="margin:0"></span>
+  <span class="sel" id="btn-sel"></span>
+  <span class="back" id="btn-back"></span>
+  <span class="save" id="btn-save"></span>
 </div>
 <script src="/oc/oauth.js"></script>
 <script>
 (function(){
   var $ = function(id){ return document.getElementById(id); };
-  var status = {}, cfg = {}, rec = {}, settings = {}, busy = false, noteTimer = null, titleDirty = false, gameDirty = false;
+  var status = {}, cfg = {}, rec = {}, settings = {}, item = 0, busy = false, closing = false, noteTimer = null;
+
+  var enterCross = /[?&]enter=cross(?:&|$)/.test(location.search);
+  var ICON_CIRCLE = '<svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="16" fill="#1F2023"/><circle cx="17" cy="17" r="7" fill="none" stroke="#D0D6E0" stroke-width="2.4"/></svg>';
+  var ICON_CROSS = '<svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="16" fill="#1F2023"/><path d="M11 11 L23 23 M23 11 L11 23" stroke="#D0D6E0" stroke-width="2.4" stroke-linecap="round"/></svg>';
+  var enterIcon = enterCross ? ICON_CROSS : ICON_CIRCLE;
+  var cancelIcon = enterCross ? ICON_CIRCLE : ICON_CROSS;
+  $('btn-sel').innerHTML = enterIcon + 'Select';
+  $('btn-back').innerHTML = cancelIcon + 'Back to game';
+  $('btn-save').innerHTML = cancelIcon + 'Save';
 
   function clock(s){ s = s|0; var m = Math.floor(s%3600/60), x = s%60; return Math.floor(s/3600) + ':' + (m < 10 ? '0' : '') + m + ':' + (x < 10 ? '0' : '') + x; }
   function getJSON(p){ return fetch(p, {cache:'no-store'}).then(function(r){ return r.json(); }); }
@@ -94,26 +102,162 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
   function note(t){ $('note').textContent = t; clearTimeout(noteTimer); noteTimer = setTimeout(function(){ $('note').textContent = ''; }, 4000); }
   function twitch(){ return settings.twitch && settings.twitch.id ? settings.twitch : null; }
   function helix(method, path, body){ return settings.twitch ? OrbisAuth.helix(settings, method, path, body) : Promise.resolve(null); }
+  function el(tag, cls, text){ var e = document.createElement(tag); if(cls) e.className = cls; if(text !== undefined) e.textContent = text; return e; }
 
-  function render(){
-    var s = status, live = s.connected, state = s.standby ? 'Paused · Remote Play' : live ? 'Live · ' + clock(s.uptime_s) : s.active ? 'Connecting…' : s.configured ? 'Not live' : 'Not set up';
+  function closeMenu(){
+    if(closing) return;
+    closing = true;
+    post('/overlay/close').then(function(){ closing = false; }, function(){ closing = false; });
+    try{ window.close(); }catch(_){}
+  }
+
+  function switchResolution(dir){
+    var list = cfg.resolutions || [];
+    if(!list.length) return Promise.resolve();
+    var i = list.indexOf(cfg.height);
+    var next = list[(i + (dir || 1) + list.length) % list.length];
+    return fetch('/capture/profile?height=' + next, {method:'POST'}).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){
+        if(!r.ok){ note(j.message || 'Couldn\'t change resolution.'); return; }
+        return getJSON('/config.json').then(function(c){
+          cfg = c;
+          if(c.profile_error) note('Couldn\'t switch to ' + next + 'p. Staying at ' + c.height + 'p.');
+          else if(c.profile_changing) note('Switching to ' + (c.requested_height || next) + 'p…');
+          else note('Resolution set to ' + c.height + 'p.');
+        });
+      });
+    });
+  }
+
+  function listItems(){
+    var s = status, live = s.connected, tw = twitch(), locked = s.active || rec.recording;
     var liveDest = s.live_service || s.live_host || settings.dest || 'your server';
-    $('panel').className = 'panel ' + (live ? 'live' : s.standby || (s.active && !live) ? 'wait' : s.configured ? 'ready' : '');
-    $('state').textContent = state;
-    $('live-label').textContent = s.active ? 'End broadcast' : 'Go live';
-    $('live-value').textContent = s.active ? (live ? 'Live on ' + liveDest : 'Connecting…') : s.standby ? 'Paused for Remote Play' : s.configured ? 'Ready · ' + (settings.dest || 'RTMP') : 'Set up in the OrbisCast app';
-    $('live').setAttribute('aria-disabled', String(!s.active && (!s.configured || s.standby)));
-    $('dest').textContent = settings.dest ? settings.dest + (twitch() ? ' · @' + settings.twitch.login : settings.youtube ? ' · ' + settings.youtube.name : '') : 'Not set';
-    var locked = s.active || rec.recording;
-    $('res').textContent = (cfg.height ? cfg.height + 'p' : '—') + (locked ? ' · locked while ' + (s.active ? 'live' : 'recording') : '');
-    $('res-row').setAttribute('aria-disabled', String(!!locked || !(cfg.resolutions || []).length));
-    $('rec').textContent = rec.recording ? 'On · ' + clock(rec.recording_seconds) : 'Off';
-    var tw = !!twitch();
-    $('title-row').hidden = $('game-row').hidden = $('clip-row').hidden = !tw;
-    $('clip').textContent = live ? 'Saves to Twitch' : 'Available when live';
-    $('clip-row').setAttribute('aria-disabled', String(!live));
-    var total = (s.frames_sent || 0) + (s.frames_dropped || 0);
-    $('health').textContent = live ? (s.kbps / 1000).toFixed(1) + ' Mbps upload · ' + (s.frames_dropped || 0) + ' dropped frames' + (s.reconnects ? ' · ' + s.reconnects + ' reconnects' : '') : (cfg.height ? cfg.height + 'p' + Math.round(cfg.fps || 60) + ' capture ready' : 'Waiting for capture…');
+    var destText = settings.dest ? settings.dest + (tw ? ' · @' + settings.twitch.login : settings.youtube ? ' · ' + settings.youtube.name : '') : 'Not set';
+    var out = [
+      { primary:true,
+        l: s.active ? 'End broadcast' : 'Go live',
+        s: s.active ? (live ? 'Live on ' + liveDest + ' for ' + clock(s.uptime_s) : 'Connecting…') : s.standby ? 'Paused for Remote Play' : s.configured ? 'Streams to ' + (settings.dest || 'RTMP') : 'Set up in the OrbisCast app',
+        v: s.active ? (live ? 'Live' : 'Connecting…') : s.configured ? 'Ready' : '',
+        off: !s.active && (!s.configured || s.standby),
+        run: function(){ return (s.active ? post('/rtmp/stop') : post('/rtmp/start')).then(function(j){ if(!s.active && !j.ok) note(startError(j)); }); } },
+      { l:'Destination', s: destText, v: status.audio_sent ? 'Game audio on' : '' }
+    ];
+    if(tw){
+      out.push({
+        l:'Title', s:'Shown on your Twitch channel', input:'text', value:settings.title || '', placeholder:'Stream title',
+        submit: function(v){ return helix('PATCH', 'channels?broadcaster_id=' + tw.id, {title:v}).then(function(r){ if(r){ settings.title = v; note('Title updated.'); } else note('Couldn\'t update Twitch.'); }); }
+      });
+      out.push({
+        l:'Category', s:'Search by game name', input:'text', value:settings.game || '', placeholder:'Search a game',
+        submit: function(v){ return helix('GET', 'search/categories?first=1&query=' + encodeURIComponent(v)).then(function(r){ if(!r || !r.data || !r.data[0]){ note('No category matches "' + v + '".'); return; } var picked = r.data[0]; return helix('PATCH', 'channels?broadcaster_id=' + tw.id, {game_id:picked.id}).then(function(res){ if(!res){ note('Couldn\'t update Twitch.'); return; } settings.game = picked.name; note('Category set to ' + picked.name + '.'); }); }); }
+      });
+    }
+    out.push({
+      l:'Resolution',
+      s: locked ? 'Locked while ' + (s.active ? 'live' : 'recording') : 'Use Left/Right or Select to switch',
+      v: cfg.height ? cfg.height + 'p' : '—',
+      arrows: !locked && (cfg.resolutions || []).length > 1,
+      off: locked || !(cfg.resolutions || []).length,
+      run: function(dir){ return switchResolution(dir || 1); }
+    });
+    out.push({
+      l:'Record on console',
+      s: rec.recording ? 'Recording · ' + clock(rec.recording_seconds) : 'Saves MP4 files on the console',
+      v: rec.recording ? 'On' : 'Off',
+      arrows: true,
+      run: function(){ return post(rec.recording ? '/record/stop' : '/record/start'); }
+    });
+    if(tw){
+      out.push({
+        l:'Clip last 30 s',
+        s: live ? 'Saves a clip on Twitch' : 'Available when live',
+        v: live ? 'Ready' : '',
+        off: !live,
+        run: function(){ return helix('POST', 'clips?broadcaster_id=' + tw.id).then(function(c){ note(c && c.data ? 'Clip saved on Twitch.' : 'Couldn\'t create a clip.'); }); }
+      });
+    }
+    out.push({
+      l:'Back to game',
+      s:'Close this menu and resume your game',
+      v:'',
+      run: function(){ closeMenu(); return Promise.resolve(); }
+    });
+    return out;
+  }
+
+  function draw(){
+    var editing = document.activeElement && document.activeElement.tagName === 'INPUT';
+    if(editing) return;
+    var old = $('catch'); if(old) old.parentNode.removeChild(old);
+    var list = listItems(), box = $('items');
+    box.innerHTML = '';
+    item = Math.max(0, Math.min(item, list.length - 1));
+    list.forEach(function(it, i){
+      var b = el('div', 'item' + (it.primary ? ' primary' : '') + (i === item ? ' focus' : ''));
+      b.tabIndex = -1;
+      if(it.off) b.setAttribute('aria-disabled', 'true');
+      var t = el('span', 't');
+      t.appendChild(el('span', 'l', it.l));
+      t.appendChild(el('span', 's', it.s));
+      if(it.input && i === item){
+        var f = el('span'), pf = el('span'), pv = $('preview'), inp = el('input', 'catch'), sent = (it.value || '').trim();
+        inp.id = 'catch'; inp.type = it.input; inp.value = it.value || ''; inp.autocomplete = 'off';
+        pv.innerHTML = ''; pv.appendChild(el('span', 'l', it.placeholder)); pv.appendChild(pf);
+        var mirror = function(){ var v = inp.value; [f, pf].forEach(function(x){ x.className = 'field' + (v ? '' : ' empty'); x.textContent = v || it.placeholder; }); };
+        var submit = function(){ document.body.className = ''; var v = inp.value.trim(); if(!v || v === sent) return; sent = v; it.submit(v).then(function(){ inp.blur(); refresh(); }); };
+        inp.addEventListener('input', mirror); mirror();
+        inp.addEventListener('focus', function(){ document.body.className = 'typing'; });
+        inp.addEventListener('change', submit); inp.addEventListener('blur', submit);
+        t.appendChild(f); document.body.appendChild(inp);
+      }
+      b.appendChild(t);
+      if(it.v || it.arrows){
+        var v = el('span', 'v');
+        if(it.arrows) v.appendChild(el('span', 'arrow', '◀'));
+        v.appendChild(el('span', '', it.v || ''));
+        if(it.arrows) v.appendChild(el('span', 'arrow', '▶'));
+        b.appendChild(v);
+      }
+      box.appendChild(b);
+    });
+    var f = box.children[item];
+    box.scrollTop = f ? Math.max(0, f.offsetTop + f.offsetHeight - box.clientHeight) : 0;
+    box.className = 'items' + (box.scrollTop + box.clientHeight < box.scrollHeight ? ' more' : '');
+
+    var s = status, live = s.connected;
+    $('top').className = 'top ' + (live ? 'live' : s.standby || (s.active && !live) ? 'wait' : s.configured ? 'ready' : '');
+    $('state').textContent = s.standby ? 'Paused · Remote Play' : live ? 'Live · ' + clock(s.uptime_s) : s.active ? 'Connecting…' : s.configured ? 'Not live' : 'Not set up';
+    $('health').textContent = live
+      ? (s.kbps / 1000).toFixed(1) + ' Mbps upload · ' + (s.frames_dropped || 0) + ' dropped frames' + (s.audio_sent ? ' · audio on' : ' · no audio yet') + (s.reconnects ? ' · ' + s.reconnects + ' reconnects' : '')
+      : (cfg.height ? cfg.height + 'p' + Math.round(cfg.fps || 60) + ' capture ready' : 'Waiting for capture…');
+  }
+
+  function activate(dir){
+    var it = listItems()[item];
+    if(!it || it.off || busy) return;
+    if(it.input){ $('catch').focus(); return; }
+    if(!it.run) return;
+    busy = true;
+    it.run(dir).then(function(){ busy = false; refresh(); }, function(){ busy = false; refresh(); });
+  }
+
+  function navY(dir){
+    var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
+    if(typing) document.activeElement.blur();
+    var list = listItems();
+    item = Math.max(0, Math.min(list.length - 1, item + dir));
+    draw();
+  }
+  function navX(dir){
+    var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
+    if(typing) return;
+    var it = listItems()[item];
+    if(it && it.arrows && !it.off) activate(dir);
+  }
+  function navCancel(){
+    var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
+    if(typing){ document.activeElement.blur(); return; }
+    closeMenu();
   }
 
   function refresh(){
@@ -124,93 +268,58 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
         getJSON('/config.json').then(function(c){
           cfg = c;
           if(!c.profile_changing) note(c.profile_error ? 'Couldn\'t switch resolution. Staying at ' + c.height + 'p.' : 'Resolution set to ' + c.height + 'p.');
-          render();
+          draw();
         }).catch(function(){});
       }
-      render();
+      draw();
     }).catch(function(){ $('state').textContent = 'OrbisCast isn\'t running'; });
   }
 
-  function act(id, dir){
-    if(busy) return;
-    var row = $(id); if(row.getAttribute('aria-disabled') === 'true') return;
-    busy = true;
-    var done = function(){ busy = false; refresh(); };
-    if(id === 'live'){
-      (status.active ? post('/rtmp/stop') : post('/rtmp/start')).then(function(j){ if(!status.active && !j.ok) note(startError(j)); }).then(done);
-    } else if(id === 'rec-row'){
-      post(rec.recording ? '/record/stop' : '/record/start').then(done, done);
-    } else if(id === 'res-row'){
-      var list = cfg.resolutions || [], i = list.indexOf(cfg.height), next = list[(i + (dir || 1) + list.length) % list.length];
-      fetch('/capture/profile?height=' + next, {method:'POST'}).then(function(r){
-        return r.json().catch(function(){ return {}; }).then(function(j){
-          if(!r.ok){ note(j.message || 'Couldn\'t change resolution.'); return; }
-          return getJSON('/config.json').then(function(c){
-            cfg = c;
-            if(c.profile_error) note('Couldn\'t switch to ' + next + 'p. Staying at ' + c.height + 'p.');
-            else if(c.profile_changing) note('Switching to ' + (c.requested_height || next) + 'p…');
-            else note('Resolution set to ' + c.height + 'p.');
-          });
-        });
-      }).then(done, done);
-    } else if(id === 'clip-row'){
-      helix('POST', 'clips?broadcaster_id=' + twitch().id).then(function(c){ note(c && c.data ? 'Clip saved on Twitch.' : 'Couldn\'t create a clip.'); }).then(done);
-    } else done();
-  }
-
-  function saveInfo(){
-    var a = twitch(); if(!a) return;
-    var body = {title: $('title').value.trim()}, g = $('game').value.trim(), matchedGame = null;
-    var go = g ? helix('GET', 'search/categories?first=1&query=' + encodeURIComponent(g)).then(function(r){
-      if(!r || !r.data || !r.data[0]){ note('No category matches "' + g + '".'); return false; }
-      body.game_id = r.data[0].id; matchedGame = r.data[0].name; return true;
-    }) : Promise.resolve(true);
-    go.then(function(ok){
-      if(!ok) return;
-      return helix('PATCH', 'channels?broadcaster_id=' + a.id, body).then(function(r){
-        if(!r){ note('Couldn\'t update Twitch.'); return; }
-        if(matchedGame !== null) $('game').value = matchedGame;
-        titleDirty = gameDirty = false;
-        note('Stream info updated.');
-      });
-    });
-  }
-  $('title').addEventListener('input', function(){ titleDirty = true; });
-  $('game').addEventListener('input', function(){ gameDirty = true; });
-  $('title').addEventListener('change', saveInfo);
-  $('game').addEventListener('change', saveInfo);
-
-  function closeOverlay(){ post('/overlay/close'); try{ window.close(); }catch(_){} }
-  ['live', 'res-row', 'rec-row', 'clip-row'].forEach(function(id){ $(id).addEventListener('click', function(){ act(id, 1); }); });
-  $('close-row').addEventListener('click', closeOverlay);
-
-  function rows(){ return Array.prototype.filter.call(document.querySelectorAll('.row'), function(r){ return !r.hidden; }); }
-  function focusRow(r){ if(r.tagName === 'LABEL') r.querySelector('input').focus(); else r.focus(); rows().forEach(function(x){ x.classList.toggle('focus', x === r); }); }
-  function current(){ var a = document.activeElement; return a && (a.classList.contains('row') ? a : a.closest ? a.closest('.row') : null); }
-  function move(d){
-    var list = rows(), i = list.indexOf(current());
-    var target = list[Math.max(0, Math.min(list.length - 1, i + d))];
-    if(document.activeElement && document.activeElement.tagName === 'INPUT') document.activeElement.blur();
-    if(target) focusRow(target);
-  }
-  document.addEventListener('focusin', function(){ var c = current(); rows().forEach(function(x){ x.classList.toggle('focus', x === c); }); });
   document.addEventListener('keydown', function(e){
-    var k = e.key || '', c = current(), typing = document.activeElement && document.activeElement.tagName === 'INPUT';
-    if(k === 'ArrowDown' || e.keyCode === 40){ e.preventDefault(); move(1); }
-    else if(k === 'ArrowUp' || e.keyCode === 38){ e.preventDefault(); move(-1); }
-    else if(!typing && (k === 'Escape' || k === 'Backspace' || k === 'BrowserBack' || e.keyCode === 27 || e.keyCode === 8 || e.keyCode === 116 || e.keyCode === 166 || e.keyCode === 461)){ e.preventDefault(); closeOverlay(); }
-    else if(!typing && c && (k === 'ArrowRight' || k === 'ArrowLeft' || e.keyCode === 37 || e.keyCode === 39) && (c.id === 'res-row' || c.id === 'rec-row')){ e.preventDefault(); act(c.id, k === 'ArrowLeft' || e.keyCode === 37 ? -1 : 1); }
+    var k = e.keyCode;
+    if(k === 27 || k === 8 || k === 116 || k === 166 || k === 461){
+      e.preventDefault();
+      navCancel();
+      return;
+    }
+    var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
+    if(typing && k !== 38 && k !== 40) return;
+    if(k === 38 || k === 40){ e.preventDefault(); navY(k === 40 ? 1 : -1); }
+    else if(k === 37 || k === 39){ e.preventDefault(); navX(k === 39 ? 1 : -1); }
+    else if(k === 13){ e.preventDefault(); activate(1); }
+  });
+  // System Enter button arrives as a click at the pointer; always activate the highlighted row.
+  document.addEventListener('click', function(e){ if(e.target.id !== 'catch') activate(1); });
+
+  // Translate Left Analog Stick pointer motion into XMB directional navigation.
+  var mxLast = null, myLast = null, mxAcc = 0, myAcc = 0, stickCool = 0, stickIdle = null;
+  document.addEventListener('mousemove', function(e){
+    var now = Date.now();
+    if(mxLast === null){ mxLast = e.clientX; myLast = e.clientY; return; }
+    mxAcc += e.clientX - mxLast;
+    myAcc += e.clientY - myLast;
+    mxLast = e.clientX; myLast = e.clientY;
+    clearTimeout(stickIdle);
+    stickIdle = setTimeout(function(){ mxAcc = 0; myAcc = 0; }, 260);
+    if(now < stickCool) return;
+    var ax = Math.abs(mxAcc), ay = Math.abs(myAcc);
+    if(ax >= 42 || ay >= 42){
+      if(ax >= ay) navX(mxAcc > 0 ? 1 : -1);
+      else navY(myAcc > 0 ? 1 : -1);
+      mxAcc = 0; myAcc = 0;
+      stickCool = now + 170;
+    }
   });
 
   Promise.all([getJSON('/oc/settings').catch(function(){ return {}; }), getJSON('/config.json').catch(function(){ return {}; })]).then(function(r){
     settings = r[0]; cfg = r[1];
     return refresh();
   }).then(function(){
-    focusRow($('live'));
     if(twitch()) helix('GET', 'channels?broadcaster_id=' + twitch().id).then(function(ch){
       if(ch && ch.data && ch.data[0]){
-        if(!titleDirty && document.activeElement !== $('title')) $('title').value = ch.data[0].title || '';
-        if(!gameDirty && document.activeElement !== $('game')) $('game').value = ch.data[0].game_name || '';
+        settings.title = ch.data[0].title || '';
+        settings.game = ch.data[0].game_name || '';
+        draw();
       }
     });
   });

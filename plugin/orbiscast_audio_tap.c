@@ -86,6 +86,9 @@ typedef int (*dlg_status_fn)(void);
 typedef int (*dlg_close_fn)(void);
 typedef int (*dlg_term_fn)(void);
 typedef int (*user_init_fn)(int32_t *);
+typedef int (*sys_param_int_fn)(int32_t, int32_t *);
+
+static int find_loaded_symbol(const char *sym, void **out_addr);
 
 struct sockaddr_in_orbis {
   uint8_t sin_len;
@@ -130,6 +133,7 @@ static uint64_t g_cooldown_until_us = 0;
 static uint16_t g_daemon_port = 0;
 static volatile int g_audio_tapped = 0;
 static int g_logged_audio_tap = 0;
+static int g_logged_audio_open = 0;
 
 static void oc_plugin_log(const char *fmt, ...) {
   char line[256];
@@ -359,8 +363,24 @@ static void handle_open_overlay(void) {
     return;
   }
 
-  char overlay_url[64];
-  snprintf(overlay_url, sizeof(overlay_url), "http://127.0.0.1:%u/overlay", (unsigned)port);
+  int32_t enter_assign = 0;
+  sys_param_int_fn p_sys_param_int = NULL;
+  if (!find_loaded_symbol("sceSystemServiceParamGetInt", (void **)&p_sys_param_int)) {
+    int32_t m_ss = sceKernelLoadStartModule("libSceSystemService.sprx", 0, NULL, 0, NULL, NULL);
+    if (m_ss >= 0) {
+      (void)sceKernelDlsym(m_ss, "sceSystemServiceParamGetInt", (void **)&p_sys_param_int);
+    }
+  }
+  if (p_sys_param_int) {
+    (void)p_sys_param_int(1000, &enter_assign);
+  }
+
+  char overlay_url[96];
+  snprintf(overlay_url,
+           sizeof(overlay_url),
+           "http://127.0.0.1:%u/overlay?enter=%s",
+           (unsigned)port,
+           enter_assign == 1 ? "cross" : "circle");
 
   oc_web_dialog_param_t param;
   memset(&param, 0, sizeof(param));
@@ -432,7 +452,7 @@ static void *udp_worker(void *arg) {
       handle_quick_toggle();
     }
 
-    if ((tick++ & 255u) == 0) {
+    if ((tick++ & 63u) == 0) {
       g_streaming = check_daemon_streaming();
       if (sceKernelUnlink(ORBISCAST_TRIGGER_OVERLAY) == 0) {
         oc_plugin_log("trigger: remote overlay\n");
@@ -552,12 +572,15 @@ static inline int16_t clamp_f32_to_s16(float v) {
   return (int16_t)(v * 32767.0f);
 }
 
+/* OrbisAudioOutParamFormat values (low byte of sceAudioOutOpen param):
+ * 0=S16_MONO, 1=S16_STEREO, 2=S16_8CH, 3=FLOAT_MONO,
+ * 4=FLOAT_STEREO, 5=FLOAT_8CH, 6=S16_8CH_STD, 7=FLOAT_8CH_STD. */
 static void tap_buffer(int32_t handle, const void *ptr) {
   if (!ptr || !g_streaming) {
     return;
   }
   uint32_t grain = 256;
-  uint32_t fmt = 0;
+  uint32_t fmt = 1;
   int matched = 0;
   for (int i = 0; i < 16; i++) {
     if (g_ports[i].active && g_ports[i].handle == handle) {
@@ -567,62 +590,85 @@ static void tap_buffer(int32_t handle, const void *ptr) {
       break;
     }
   }
-  if (!matched) {
-    return;
-  }
-  uint32_t frames = grain;
-  if (frames > MAX_PCM_FRAMES) {
-    frames = MAX_PCM_FRAMES;
-  }
-  if ((g_head - g_tail) >= RING_SLOTS) {
-    return;
-  }
-  uint32_t idx = g_head % RING_SLOTS;
-  int16_t *dst = (int16_t *)g_ring[idx].buf;
-
-  if (fmt == 0) {
-    memcpy(dst, ptr, frames * 4u);
-  } else if (fmt == 2) {
-    const float *src = (const float *)ptr;
-    for (uint32_t i = 0; i < frames * 2u; i++) {
-      dst[i] = clamp_f32_to_s16(src[i]);
-    }
-  } else if (fmt == 1) {
-    const int16_t *src = (const int16_t *)ptr;
-    for (uint32_t i = 0; i < frames; i++) {
-      const int16_t *f = src + i * 8u;
-      int32_t l = (int32_t)f[0] + ((int32_t)f[2] * 7) / 10 + (int32_t)f[4] / 2 + (int32_t)f[6] / 2;
-      int32_t r = (int32_t)f[1] + ((int32_t)f[2] * 7) / 10 + (int32_t)f[5] / 2 + (int32_t)f[7] / 2;
-      dst[i * 2u] = clamp_s16(l);
-      dst[i * 2u + 1u] = clamp_s16(r);
-    }
-  } else if (fmt == 3) {
-    const float *src = (const float *)ptr;
-    for (uint32_t i = 0; i < frames; i++) {
-      const float *f = src + i * 8u;
-      float l = f[0] + 0.707f * f[2] + 0.5f * f[4] + 0.5f * f[6];
-      float r = f[1] + 0.707f * f[2] + 0.5f * f[5] + 0.5f * f[7];
-      dst[i * 2u] = clamp_f32_to_s16(l);
-      dst[i * 2u + 1u] = clamp_f32_to_s16(r);
-    }
-  } else {
+  if (!matched || fmt > 7u) {
     return;
   }
 
-  g_ring[idx].len = frames * 4u;
-  g_head++;
-  g_audio_tapped = 1;
+  /* Split grains > MAX_PCM_FRAMES (e.g. 2048) so every UDP packet fits <= 4096 bytes. */
+  uint32_t offset = 0;
+  while (offset < grain) {
+    uint32_t frames = grain - offset;
+    if (frames > MAX_PCM_FRAMES) {
+      frames = MAX_PCM_FRAMES;
+    }
+    if ((g_head - g_tail) >= RING_SLOTS) {
+      return;
+    }
+    uint32_t idx = g_head % RING_SLOTS;
+    int16_t *dst = (int16_t *)g_ring[idx].buf;
+
+    if (fmt == 0u) {
+      const int16_t *src = (const int16_t *)ptr + offset;
+      for (uint32_t i = 0; i < frames; i++) {
+        dst[i * 2u] = src[i];
+        dst[i * 2u + 1u] = src[i];
+      }
+    } else if (fmt == 1u) {
+      const int16_t *src = (const int16_t *)ptr + offset * 2u;
+      memcpy(dst, src, frames * 4u);
+    } else if (fmt == 2u || fmt == 6u) {
+      const int16_t *src = (const int16_t *)ptr + offset * 8u;
+      for (uint32_t i = 0; i < frames; i++) {
+        const int16_t *f = src + i * 8u;
+        int32_t l = (int32_t)f[0] + ((int32_t)f[2] * 7) / 10 + (int32_t)f[4] / 2 + (int32_t)f[6] / 2;
+        int32_t r = (int32_t)f[1] + ((int32_t)f[2] * 7) / 10 + (int32_t)f[5] / 2 + (int32_t)f[7] / 2;
+        dst[i * 2u] = clamp_s16(l);
+        dst[i * 2u + 1u] = clamp_s16(r);
+      }
+    } else if (fmt == 3u) {
+      const float *src = (const float *)ptr + offset;
+      for (uint32_t i = 0; i < frames; i++) {
+        int16_t s = clamp_f32_to_s16(src[i]);
+        dst[i * 2u] = s;
+        dst[i * 2u + 1u] = s;
+      }
+    } else if (fmt == 4u) {
+      const float *src = (const float *)ptr + offset * 2u;
+      for (uint32_t i = 0; i < frames * 2u; i++) {
+        dst[i] = clamp_f32_to_s16(src[i]);
+      }
+    } else {
+      const float *src = (const float *)ptr + offset * 8u;
+      for (uint32_t i = 0; i < frames; i++) {
+        const float *f = src + i * 8u;
+        float l = f[0] + 0.707f * f[2] + 0.5f * f[4] + 0.5f * f[6];
+        float r = f[1] + 0.707f * f[2] + 0.5f * f[5] + 0.5f * f[7];
+        dst[i * 2u] = clamp_f32_to_s16(l);
+        dst[i * 2u + 1u] = clamp_f32_to_s16(r);
+      }
+    }
+
+    g_ring[idx].len = frames * 4u;
+    g_head++;
+    g_audio_tapped = 1;
+    offset += frames;
+  }
 }
 
 static int32_t hook_audio_open(int32_t user_id, int32_t type, int32_t index, uint32_t len, uint32_t freq, uint32_t param) {
   int32_t h = Detour_Stub(&d_open.d, audio_open_fn, user_id, type, index, len, freq, param);
   if (h > 0 && (type == 0 || type == 1) && freq == 48000) {
     uint32_t fmt = param & 0xffu;
-    if (fmt <= 3u) {
+    uint32_t grain = len & 0xffffu;
+    if (!g_logged_audio_open) {
+      g_logged_audio_open = 1;
+      oc_plugin_log("audio: open h=%d type=%d grain=%u freq=%u fmt=%u\n", h, type, grain, freq, fmt);
+    }
+    if (fmt <= 7u) {
       for (int i = 0; i < 16; i++) {
         if (!g_ports[i].active || g_ports[i].handle == h) {
           g_ports[i].handle = h;
-          g_ports[i].grain = len & 0xffffu;
+          g_ports[i].grain = grain ? grain : 256;
           g_ports[i].fmt = fmt;
           g_ports[i].active = 1;
           break;

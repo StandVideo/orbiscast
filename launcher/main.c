@@ -356,8 +356,14 @@ int main(void) {
     return 0;
   }
 
-  char app_url[64];
-  snprintf(app_url, sizeof(app_url), "http://127.0.0.1:%d/app", daemon_port);
+  int32_t enter_assign = 0;
+  (void)sceSystemServiceParamGetInt(1000, &enter_assign);
+  char app_url[96];
+  snprintf(app_url,
+           sizeof(app_url),
+           "http://127.0.0.1:%d/app?enter=%s",
+           daemon_port,
+           enter_assign == 1 ? "cross" : "circle");
 
   oc_web_dialog_param_t param;
   memset(&param, 0, sizeof(param));

@@ -245,6 +245,7 @@ static void write_marker_file(const char *path, int on, mode_t mode) {
       ssize_t r = write(fd, "1\n", 2);
       (void)r;
       close(fd);
+      (void)chmod(path, mode);
     }
   } else {
     unlink(path);
