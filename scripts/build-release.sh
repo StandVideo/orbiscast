@@ -406,7 +406,7 @@ rtmp_routes = route_anchor + """
       (void)tr;
       close(tfd);
     }
-    reply(fd, "application/json", "{\"ok\":true}", 11);
+    reply(fd, "application/json", "{\\"ok\\":true}", 11);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/app")) {
     oc_reply_web(fd, "/data/orbiscast/web/app.html", "text/html; charset=utf-8", OC_APP_HTML, sizeof(OC_APP_HTML) - 1);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/oc/oauth.js")) {
