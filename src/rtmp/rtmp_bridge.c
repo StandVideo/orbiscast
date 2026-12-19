@@ -20,6 +20,7 @@
 #define ORBISCAST_DIR "/data/orbiscast"
 #define ORBISCAST_CFG "/data/orbiscast/rtmp.cfg"
 #define ORBISCAST_STATE "/data/orbiscast/streaming"
+#define ORBISCAST_PLUGIN_STATE "/data/GoldHEN/orbiscast_streaming"
 
 #ifdef ORBISCAST_PS4_NOTIFY
 typedef struct {
@@ -237,18 +238,24 @@ static void load_saved_config_locked(void) {
   fclose(f);
 }
 
-static void write_state_marker(int on) {
-  mkdir(ORBISCAST_DIR, 0700);
+static void write_marker_file(const char *path, int on, mode_t mode) {
   if (on) {
-    int fd = open(ORBISCAST_STATE, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
     if (fd >= 0) {
       ssize_t r = write(fd, "1\n", 2);
       (void)r;
       close(fd);
     }
   } else {
-    unlink(ORBISCAST_STATE);
+    unlink(path);
   }
+}
+
+static void write_state_marker(int on) {
+  mkdir(ORBISCAST_DIR, 0700);
+  write_marker_file(ORBISCAST_STATE, on, 0600);
+  /* Retail game sandboxes can read /data/GoldHEN/ but not 0700 /data/orbiscast/. */
+  write_marker_file(ORBISCAST_PLUGIN_STATE, on, 0644);
 }
 
 int ps4_rtmp_bridge_set_config(const char *url) {

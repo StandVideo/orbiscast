@@ -15,7 +15,7 @@
 #include <orbis/_types/pad.h>
 #include <orbis/libkernel.h>
 
-#define ORBISCAST_STATE_PATH "/data/orbiscast/streaming"
+#define ORBISCAST_STATE_PATH "/data/GoldHEN/orbiscast_streaming"
 #define ORBISCAST_PLUGIN_LOG "/data/GoldHEN/orbiscast_plugin.log"
 #define ORBISCAST_TRIGGER_OVERLAY "/data/GoldHEN/orbiscast_trigger_overlay"
 #define ORBISCAST_TRIGGER_TOGGLE "/data/GoldHEN/orbiscast_trigger_toggle"
@@ -381,9 +381,8 @@ static void handle_open_overlay(void) {
     (void)sceKernelUnlink(ORBISCAST_TRIGGER_CLOSE);
     int st = ORBIS_COMMON_DIALOG_STATUS_RUNNING;
     int close_requested = 0;
-    uint32_t wait_tick = 0;
     while (g_running && (st = p_wb_status()) == ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
-      if ((++wait_tick & 7u) == 0 && sceKernelUnlink(ORBISCAST_TRIGGER_CLOSE) == 0) {
+      if (sceKernelUnlink(ORBISCAST_TRIGGER_CLOSE) == 0) {
         close_requested = 1;
         break;
       }
@@ -401,6 +400,8 @@ static void handle_open_overlay(void) {
     oc_plugin_notify("OrbisCast · This game can't show the quick menu. Use Web Studio on your phone.");
   }
   (void)p_wb_term();
+  g_cooldown_until_us = sceKernelGetProcessTime() + COOLDOWN_US;
+  __atomic_store_n(&g_action, ACTION_NONE, __ATOMIC_RELEASE);
 }
 
 static int check_daemon_streaming(void) {
@@ -525,6 +526,7 @@ static void inspect_pad_buttons(OrbisPadData *data) {
 static int32_t hook_pad_read_state(int32_t handle, OrbisPadData *data) {
   int32_t rc = Detour_Stub(&d_pad_state.d, pad_read_state_fn, handle, data);
   if (rc == 0 && data) {
+    ensure_worker_started();
     inspect_pad_buttons(data);
   }
   return rc;

@@ -399,6 +399,14 @@ rtmp_routes = route_anchor + """
     reply(fd, "application/json", j, jn);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/overlay")) {
     oc_reply_web(fd, "/data/orbiscast/web/overlay.html", "text/html; charset=utf-8", OC_OVERLAY_HTML, sizeof(OC_OVERLAY_HTML) - 1);
+  } else if (!strcmp(method, "POST") && !strcmp(path, "/overlay/close")) {
+    int tfd = open("/data/GoldHEN/orbiscast_trigger_close", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (tfd >= 0) {
+      ssize_t tr = write(tfd, "1", 1);
+      (void)tr;
+      close(tfd);
+    }
+    reply(fd, "application/json", "{\"ok\":true}", 11);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/app")) {
     oc_reply_web(fd, "/data/orbiscast/web/app.html", "text/html; charset=utf-8", OC_APP_HTML, sizeof(OC_APP_HTML) - 1);
   } else if (!strcmp(method, "GET") && !strcmp(path, "/oc/oauth.js")) {

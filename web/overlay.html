@@ -61,6 +61,7 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
     <button class="row" id="res-row"><span class="label">Resolution</span><span class="value"><span class="arrow on">◀</span><span id="res">—</span><span class="arrow on">▶</span></span></button>
     <button class="row" id="rec-row"><span class="label">Record on console</span><span class="value"><span class="arrow on">◀</span><span id="rec">Off</span><span class="arrow on">▶</span></span></button>
     <button class="row" id="clip-row" hidden><span class="label">Clip last 30 s</span><span class="value"><span id="clip">Saves to Twitch</span></span></button>
+    <button class="row" id="close-row"><span class="label">Close</span><span class="value"><span>Back to game</span></span></button>
   </div>
   <div class="foot"><div id="health">—</div><div id="chat" hidden></div></div>
   <div class="keys">
@@ -179,7 +180,9 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
   $('title').addEventListener('change', saveInfo);
   $('game').addEventListener('change', saveInfo);
 
+  function closeOverlay(){ post('/overlay/close'); try{ window.close(); }catch(_){} }
   ['live', 'res-row', 'rec-row', 'clip-row'].forEach(function(id){ $(id).addEventListener('click', function(){ act(id, 1); }); });
+  $('close-row').addEventListener('click', closeOverlay);
 
   function rows(){ return Array.prototype.filter.call(document.querySelectorAll('.row'), function(r){ return !r.hidden; }); }
   function focusRow(r){ if(r.tagName === 'LABEL') r.querySelector('input').focus(); else r.focus(); rows().forEach(function(x){ x.classList.toggle('focus', x === r); }); }
@@ -195,6 +198,7 @@ html,body{margin:0;background:transparent;color:#F7F8F8;font-family:Inter,"SST",
     var k = e.key || '', c = current(), typing = document.activeElement && document.activeElement.tagName === 'INPUT';
     if(k === 'ArrowDown' || e.keyCode === 40){ e.preventDefault(); move(1); }
     else if(k === 'ArrowUp' || e.keyCode === 38){ e.preventDefault(); move(-1); }
+    else if(!typing && (k === 'Escape' || k === 'Backspace' || k === 'BrowserBack' || e.keyCode === 27 || e.keyCode === 8 || e.keyCode === 116 || e.keyCode === 166 || e.keyCode === 461)){ e.preventDefault(); closeOverlay(); }
     else if(!typing && c && (k === 'ArrowRight' || k === 'ArrowLeft' || e.keyCode === 37 || e.keyCode === 39) && (c.id === 'res-row' || c.id === 'rec-row')){ e.preventDefault(); act(c.id, k === 'ArrowLeft' || e.keyCode === 37 ? -1 : 1); }
   });
 
