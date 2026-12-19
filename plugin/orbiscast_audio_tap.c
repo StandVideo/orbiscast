@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include <Common.h>
+#include <HDE64.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/_types/audio_out.h>
 #include <orbis/_types/common_dialog.h>
@@ -654,16 +655,57 @@ static int32_t hook_audio_outputs(OrbisAudioOutOutputParam *param, uint32_t num)
   return rc;
 }
 
-static int install_detour(Detour *d, void *target, void *hook) {
+static int prologue_safe_for_x64_detour(const uint8_t *code, const char **reason) {
+  size_t off = 0;
+  while (off < 14) {
+    hde64s hs;
+    memset(&hs, 0, sizeof(hs));
+    unsigned int len = hde64_disasm(code + off, &hs);
+    if ((hs.flags & F_ERROR) || len == 0) {
+      *reason = "disasm_error";
+      return 0;
+    }
+    if (hs.flags & F_RELATIVE) {
+      *reason = "relative_branch";
+      return 0;
+    }
+    if ((hs.flags & F_MODRM) && hs.modrm_mod == 0 && hs.modrm_rm == 5) {
+      *reason = "rip_relative";
+      return 0;
+    }
+    if (hs.opcode == 0xC2 || hs.opcode == 0xC3 || hs.opcode == 0xCA || hs.opcode == 0xCB || hs.opcode == 0xCC) {
+      *reason = "short_fn";
+      return 0;
+    }
+    off += len;
+  }
+  return 1;
+}
+
+static int install_detour(Detour *d, const char *name, void *target, void *hook) {
   if (!target) {
     return 0;
   }
-  Detour_Construct(d, DetourMode_x32);
-  if (Detour_DetourFunction(d, (uint64_t)target, hook)) {
+  const uint8_t *fn = (const uint8_t *)target;
+  for (int hops = 0; hops < 2 && fn[0] == 0xE9; hops++) {
+    int32_t rel = 0;
+    memcpy(&rel, fn + 1, sizeof(rel));
+    fn = fn + 5 + (int64_t)rel;
+  }
+  const char *reason = NULL;
+  if (!prologue_safe_for_x64_detour(fn, &reason)) {
+    oc_plugin_log("hook: skip %s (%s) bytes=%02x %02x %02x %02x %02x %02x %02x %02x\n",
+                  name, reason, fn[0], fn[1], fn[2], fn[3], fn[4], fn[5], fn[6], fn[7]);
+    return 0;
+  }
+  /* Always use 64-bit absolute jumps: DetourMode_x32 allocates its trampoline via
+   * malloc() on the heap and truncates >2 GiB ASLR deltas into a broken rel32 E9 jump. */
+  Detour_Construct(d, DetourMode_x64);
+  if (Detour_DetourFunction(d, (uint64_t)fn, hook) != NULL) {
     return 1;
   }
-  Detour_Construct(d, DetourMode_x64);
-  return Detour_DetourFunction(d, (uint64_t)target, hook) != NULL;
+  oc_plugin_log("hook: detour64 failed for %s\n", name);
+  return 0;
 }
 
 int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
@@ -691,10 +733,10 @@ int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
     sceKernelDlsym(mod, "sceAudioOutClose", &fn_close);
     sceKernelDlsym(mod, "sceAudioOutOutput", &fn_out);
     sceKernelDlsym(mod, "sceAudioOutOutputs", &fn_outs);
-    g_hooked_open = install_detour(&d_open, fn_open, (void *)hook_audio_open);
-    g_hooked_close = install_detour(&d_close, fn_close, (void *)hook_audio_close);
-    g_hooked_output = install_detour(&d_output, fn_out, (void *)hook_audio_output);
-    g_hooked_outputs = install_detour(&d_outputs, fn_outs, (void *)hook_audio_outputs);
+    g_hooked_open = install_detour(&d_open, "sceAudioOutOpen", fn_open, (void *)hook_audio_open);
+    g_hooked_close = install_detour(&d_close, "sceAudioOutClose", fn_close, (void *)hook_audio_close);
+    g_hooked_output = install_detour(&d_output, "sceAudioOutOutput", fn_out, (void *)hook_audio_output);
+    g_hooked_outputs = install_detour(&d_outputs, "sceAudioOutOutputs", fn_outs, (void *)hook_audio_outputs);
   }
 
   (void)sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_PAD);
@@ -707,8 +749,8 @@ int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
     void *fn_pr = NULL;
     sceKernelDlsym(pad_mod, "scePadReadState", &fn_ps);
     sceKernelDlsym(pad_mod, "scePadRead", &fn_pr);
-    g_hooked_pad_state = install_detour(&d_pad_state, fn_ps, (void *)hook_pad_read_state);
-    g_hooked_pad_read = install_detour(&d_pad_read, fn_pr, (void *)hook_pad_read);
+    g_hooked_pad_state = install_detour(&d_pad_state, "scePadReadState", fn_ps, (void *)hook_pad_read_state);
+    g_hooked_pad_read = install_detour(&d_pad_read, "scePadRead", fn_pr, (void *)hook_pad_read);
   }
   ensure_worker_started();
   oc_plugin_log("load: audio=%d/%d/%d/%d pad=%d/%d\n",
