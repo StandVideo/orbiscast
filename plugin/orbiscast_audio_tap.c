@@ -476,10 +476,10 @@ static void handle_open_overlay(void) {
     oc_plugin_log("overlay: finished status=%d remote_close=%d bg=%d watchdog=%d close=0x%08x\n",
                   st, close_requested, bg_abort, watchdog_abort, (unsigned)close_rc);
     if (watchdog_abort) {
-      oc_plugin_notify("OrbisCast · This game can't show the quick menu. Hold L1+R1+L3 to go live.");
+      oc_plugin_notify("OrbisCast · This game can't show the quick menu. Hold L1+R1+L3 to toggle broadcast.");
     }
   } else {
-    oc_plugin_notify("OrbisCast · This game can't show the quick menu. Hold L1+R1+L3 to go live.");
+    oc_plugin_notify("OrbisCast · This game can't show the quick menu. Hold L1+R1+L3 to toggle broadcast.");
   }
   (void)p_wb_term();
   g_cooldown_until_us = sceKernelGetProcessTime() + COOLDOWN_US;
