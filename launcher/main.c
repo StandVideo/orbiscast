@@ -98,7 +98,7 @@ typedef struct {
   uint8_t pad[119];
 } oc_sys_status_t;
 
-extern int32_t sceSystemServiceGetStatus(oc_sys_status_t *status);
+typedef int32_t (*oc_sys_get_status_fn)(oc_sys_status_t *);
 
 static void video_present_ram(const uint32_t *ram_fb) {
   int64_t fid = g_video.frame;
@@ -1088,7 +1088,7 @@ int main(void) {
   for (;;) {
     oc_sys_status_t sys_st;
     memset(&sys_st, 0, sizeof(sys_st));
-    if (sceSystemServiceGetStatus(&sys_st) == 0 && sys_st.is_in_background_execution) {
+    if (((oc_sys_get_status_fn)(void *)sceSystemServiceGetStatus)(&sys_st) == 0 && sys_st.is_in_background_execution) {
       /* Suspended in background (user pressed PS button): sleep cleanly with 0% GPU/bus load */
       usleep(100000);
       prev_frame_ms = oc_now_ms();
