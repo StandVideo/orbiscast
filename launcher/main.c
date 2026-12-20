@@ -48,7 +48,9 @@
 
 typedef struct {
   int handle;
-  int frame;
+  int64_t frame;
+  OrbisKernelEqueue flip_queue;
+  int has_flip_queue;
   void *memory;
   off_t memory_off;
   size_t memory_size;
@@ -74,6 +76,10 @@ static int video_init(void) {
   sceVideoOutSetBufferAttribute(&attr, 0x80000000, 1, 0, OC_VIDEO_WIDTH, OC_VIDEO_HEIGHT, OC_VIDEO_WIDTH);
   void *buffers[] = {g_video.memory, (char *)g_video.memory + OC_VIDEO_BYTES};
   if (sceVideoOutRegisterBuffers(g_video.handle, 0, buffers, 2, &attr) < 0) return -1;
+  if (sceKernelCreateEqueue(&g_video.flip_queue, "orbiscast flip queue") == 0) {
+    sceVideoOutAddFlipEvent(g_video.flip_queue, g_video.handle, 0);
+    g_video.has_flip_queue = 1;
+  }
   sceVideoOutSetFlipRate(g_video.handle, ORBIS_VIDEO_OUT_FLIP_60HZ);
   return 0;
 }
@@ -95,17 +101,23 @@ typedef struct {
 extern int32_t sceSystemServiceGetStatus(oc_sys_status_t *status);
 
 static void video_present_ram(const uint32_t *ram_fb) {
-  OrbisVideoOutFlipStatus fs;
-  for (int guard = 0; guard < 20; guard++) {
-    memset(&fs, 0, sizeof(fs));
-    if (sceVideoOutGetFlipStatus(g_video.handle, &fs) != 0) break;
-    if (fs.numFlipPending == 0) break;
-    usleep(1000);
-  }
+  int64_t fid = g_video.frame;
   if (ram_fb) {
     memcpy(video_backbuffer(), ram_fb, OC_VIDEO_BYTES);
   }
-  sceVideoOutSubmitFlip(g_video.handle, g_video.frame % 2, ORBIS_VIDEO_OUT_FLIP_VSYNC, g_video.frame);
+  if (sceVideoOutSubmitFlip(g_video.handle, (int)(fid % 2), ORBIS_VIDEO_OUT_FLIP_VSYNC, fid) == 0 &&
+      g_video.has_flip_queue) {
+    /* Official OpenOrbis flip-event wait (with 100ms timeout so backgrounding never blocks). */
+    for (int tries = 0; tries < 4; tries++) {
+      OrbisVideoOutFlipStatus fs;
+      memset(&fs, 0, sizeof(fs));
+      if (sceVideoOutGetFlipStatus(g_video.handle, &fs) != 0 || fs.flipArg == fid) break;
+      OrbisKernelEvent evt;
+      int cnt = 0;
+      OrbisKernelUseconds to = 50000;
+      if (sceKernelWaitEqueue(g_video.flip_queue, &evt, 1, &cnt, &to) != 0) break;
+    }
+  }
   g_video.frame++;
 }
 
