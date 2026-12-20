@@ -211,8 +211,18 @@ static int title_should_hook(void) {
     return 0;
   }
   snprintf(g_title_id, sizeof(g_title_id), "%.31s", t);
-  /* Skip PS4 system apps, system daemons, and OrbisCast itself; allow all retail games & homebrew apps. */
-  if (strncmp(t, "NPXS", 4) == 0 || strncmp(t, "Sce", 3) == 0 || strcmp(t, "ORBC00001") == 0) {
+  /* Strictly require 4 uppercase letters + 5 digits (e.g. CUSA12345, WILI00001),
+   * excluding PS4 system apps (NPXS*) and OrbisCast itself (ORBC00001). */
+  if (strlen(t) != 9) {
+    return 0;
+  }
+  for (int i = 0; i < 4; i++) {
+    if (t[i] < 'A' || t[i] > 'Z') return 0;
+  }
+  for (int i = 4; i < 9; i++) {
+    if (t[i] < '0' || t[i] > '9') return 0;
+  }
+  if (strncmp(t, "NPXS", 4) == 0 || strcmp(t, "ORBC00001") == 0) {
     return 0;
   }
   return 1;

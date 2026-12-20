@@ -82,13 +82,25 @@ static uint32_t *video_backbuffer(void) {
   return (uint32_t *)((char *)g_video.memory + (g_video.frame % 2) * OC_VIDEO_BYTES);
 }
 
+typedef struct {
+  int32_t event_num;
+  uint8_t is_system_ui_overlaid;
+  uint8_t is_in_background_execution;
+  uint8_t is_cpu_mode_7cpu_normal;
+  uint8_t is_game_live_streaming_on_air;
+  uint8_t is_out_of_vr_play_area;
+  uint8_t pad[119];
+} oc_sys_status_t;
+
+extern int32_t sceSystemServiceGetStatus(oc_sys_status_t *status);
+
 static void video_present_ram(const uint32_t *ram_fb) {
   OrbisVideoOutFlipStatus fs;
-  for (int guard = 0; guard < 40; guard++) {
+  for (int guard = 0; guard < 20; guard++) {
     memset(&fs, 0, sizeof(fs));
     if (sceVideoOutGetFlipStatus(g_video.handle, &fs) != 0) break;
     if (fs.numFlipPending == 0) break;
-    usleep(500);
+    usleep(1000);
   }
   if (ram_fb) {
     memcpy(video_backbuffer(), ram_fb, OC_VIDEO_BYTES);
@@ -1054,8 +1066,24 @@ int main(void) {
   xmb_qr_t qr;
   memset(&qr, 0, sizeof(qr));
   char qr_url[96] = "";
+  oc_state_t prev_st;
+  memset(&prev_st, 0, sizeof(prev_st));
+  int force_redraw = 2;
+  int prev_si_active = 0;
+  char prev_si_code[64] = "";
+  char prev_si_wait[128] = "";
 
   for (;;) {
+    oc_sys_status_t sys_st;
+    memset(&sys_st, 0, sizeof(sys_st));
+    if (sceSystemServiceGetStatus(&sys_st) == 0 && sys_st.is_in_background_execution) {
+      /* Suspended in background (user pressed PS button): sleep cleanly with 0% GPU/bus load */
+      usleep(100000);
+      prev_frame_ms = oc_now_ms();
+      force_redraw = 2;
+      continue;
+    }
+
     uint64_t now = oc_now_ms();
     float dt = (float)(now - prev_frame_ms) / 1000.0f;
     prev_frame_ms = now;
@@ -1135,6 +1163,9 @@ int main(void) {
         if (item >= nrows) item = nrows - 1;
         if (item < 0) item = 0;
 
+        if (fire_dir != 0 || (pressed & enter_mask)) {
+          force_redraw = 2;
+        }
         if (fire_dir == 1 && cat > 0) {
           cat--;
           item = 0;
@@ -1300,8 +1331,31 @@ int main(void) {
     rp.signin_code = si_code;
     rp.signin_wait = si_wait;
 
-    oc_render_frame(ram_fb, bg_buf, &fonts, &st, &rp);
-    video_present_ram(ram_fb);
+    int animating = (fabsf((float)cat - cat_anim) > 0.001f ||
+                     fabsf((float)item - item_anim) > 0.001f ||
+                     fabsf(scroll_target - scroll_anim) > 0.001f ||
+                     fabsf(list_shift_x) > 0.1f ||
+                     list_alpha < 0.995f ||
+                     fabsf(toast_target - toast_alpha) > 0.005f);
+    int state_changed = (memcmp(&st, &prev_st, sizeof(st)) != 0 ||
+                         si_active != prev_si_active ||
+                         strcmp(si_code, prev_si_code) != 0 ||
+                         strcmp(si_wait, prev_si_wait) != 0);
+    if (animating || state_changed || force_redraw > 0) {
+      oc_render_frame(ram_fb, bg_buf, &fonts, &st, &rp);
+      video_present_ram(ram_fb);
+      prev_st = st;
+      prev_si_active = si_active;
+      snprintf(prev_si_code, sizeof(prev_si_code), "%s", si_code);
+      snprintf(prev_si_wait, sizeof(prev_si_wait), "%s", si_wait);
+      if (force_redraw > 0) force_redraw--;
+    }
+
+    /* Hard-cap main loop to <= 60 Hz so SceShellUI and system IPC are never starved */
+    uint64_t elapsed = oc_now_ms() - now;
+    if (elapsed < 16ULL) {
+      usleep((useconds_t)((16ULL - elapsed) * 1000ULL));
+    }
   }
 
   if (signin_th_running) {
