@@ -1,5 +1,6 @@
 
 name: Build OrbisCast audio PRX
+# Rebuild after scanner diagnostics update.
 
 on:
   workflow_dispatch:
