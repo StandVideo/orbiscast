@@ -1,1 +1,65 @@
 
+name: Build OrbisCast audio PRX
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout OrbisCast
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm make curl unzip
+
+      - name: Install OpenOrbis toolchain
+        run: |
+          curl -fL -o toolchain.zip https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.3/toolchain-llvm-18.2.zip
+          unzip -q toolchain.zip
+          tar -xzf toolchain-llvm-18.tar.gz
+          echo "OO_PS4_TOOLCHAIN=$GITHUB_WORKSPACE/OpenOrbis/PS4Toolchain" >> "$GITHUB_ENV"
+
+      - name: Install GoldHEN SDK
+        run: |
+          git clone --depth 1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git GoldHEN_Plugins_SDK
+          cd GoldHEN_Plugins_SDK
+          make PRINTF=1
+          echo "GOLDHEN_SDK=$GITHUB_WORKSPACE/GoldHEN_Plugins_SDK" >> "$GITHUB_ENV"
+
+      - name: Compile OrbisCast audio plugin
+        run: |
+          set -e
+          TC="$OO_PS4_TOOLCHAIN"
+          GH="$GOLDHEN_SDK"
+          mkdir -p build
+
+          clang -D__FINAL__=1 --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -Wall -Wextra \
+            -D__USE_PRINTF__ -D_BSD_SOURCE=1 -D__BSD_VISIBLE=1 -D__PS4__=1 -DOO=1 -D__OPENORBIS__=1 \
+            -isysroot "$TC" -isystem "$TC/include" -I"$GH/include" \
+            -c plugin/orbiscast_audio_tap.c -o build/audio_tap.o
+
+          ld.lld -m elf_x86_64 -pie -e _init --script "$TC/link.x" --eh-frame-hdr \
+            -L"$TC/lib" -L"$GH" \
+            "$GH/build/crtprx.o" build/audio_tap.o \
+            -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule \
+            -o build/audio_tap.elf
+
+          "$TC/bin/linux/create-fself" \
+            -in build/audio_tap.elf \
+            --out build/audio_tap.oelf \
+            --lib build/orbiscast_audio_tap.prx \
+            --paid 0x3800000000000011
+
+      - name: Upload PRX
+        uses: actions/upload-artifact@v4
+        with:
+          name: orbiscast-audio-prx
+          path: build/orbiscast_audio_tap.prx
