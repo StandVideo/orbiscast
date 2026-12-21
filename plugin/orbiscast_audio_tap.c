@@ -937,10 +937,16 @@ static void install_available_hooks(void) {
 
 static void *hook_scan_worker(void *arg) {
   (void)arg;
+  oc_plugin_log("diag: scanner thread entered\\n");
+  unsigned int worker_scans = 0;
   while (__atomic_load_n(&g_hook_scan_running, __ATOMIC_ACQUIRE)) {
     install_available_hooks();
+    if ((++worker_scans % 20u) == 0u) {
+      oc_plugin_log("diag: scanner alive n=%u\\n", worker_scans);
+    }
     sceKernelUsleep(250000);
   }
+  oc_plugin_log("diag: scanner thread exiting\\n");
   return NULL;
 }
 static void remove_detour(oc_detour_t *od) {
@@ -969,11 +975,16 @@ int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
   s_loaded = 1;
   if (!title_should_hook()) return 0;
 
+  /* Log each stage so a missing scan entry can be distinguished from a
+   * thread-start failure or a failure inside symbol discovery. */
+  oc_plugin_log("diag: plugin_load entered title=%s\\n", g_title_id);
   /* Try immediately, then keep looking as game/system modules are loaded. */
   install_available_hooks();
+  oc_plugin_log("diag: initial hook scan returned\\n");
   __atomic_store_n(&g_hook_scan_running, 1, __ATOMIC_RELEASE);
   if (scePthreadCreate(&g_hook_scan_thread, NULL, hook_scan_worker, NULL, "oc_hook_scan") == 0) {
     g_hook_scan_started = 1;
+    oc_plugin_log("diag: scanner thread created\\n");
   } else {
     __atomic_store_n(&g_hook_scan_running, 0, __ATOMIC_RELEASE);
     oc_plugin_log("hooks: scanner thread creation failed\n");
