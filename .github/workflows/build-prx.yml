@@ -3,6 +3,9 @@ name: Build OrbisCast audio PRX
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/audio-hook-late-module-discovery
 
 permissions:
   contents: read
