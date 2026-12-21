@@ -1,6 +1,7 @@
 
 name: Build OrbisCast audio PRX
 # Rebuild after scanner diagnostics update.
+# Build 700: corrected diagnostic line endings and added PRX build marker.
 
 on:
   workflow_dispatch:
