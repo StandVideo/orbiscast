@@ -713,13 +713,15 @@ static void tap_buffer(int32_t handle, const void *ptr) {
 
 static int32_t hook_audio_open(int32_t user_id, int32_t type, int32_t index, uint32_t len, uint32_t freq, uint32_t param) {
   int32_t h = Detour_Stub(&d_open.d, audio_open_fn, user_id, type, index, len, freq, param);
-  if (h > 0 && (type == 0 || type == 1) && freq == 48000) {
-    uint32_t fmt = param & 0xffu;
-    uint32_t grain = len & 0xffffu;
-    if (!g_logged_audio_open) {
-      g_logged_audio_open = 1;
-      oc_plugin_log("audio: open h=%d type=%d grain=%u freq=%u fmt=%u\n", h, type, grain, freq, fmt);
-    }
+  uint32_t fmt = param & 0xffu;
+  uint32_t grain = len & 0xffffu;
+  /* Record every successful port so unsupported type/frequency choices are visible. */
+  if (h > 0) {
+    oc_plugin_log("audio: open h=%d type=%d index=%d grain=%u freq=%u fmt=%u\\n",
+                  h, type, index, grain, freq, fmt);
+  }
+  /* Capture all 48 kHz PCM port types, including system/homebrew-specific types. */
+  if (h > 0 && freq == 48000) {
     if (fmt <= 7u) {
       for (int i = 0; i < 16; i++) {
         if (!g_ports[i].active || g_ports[i].handle == h) {
