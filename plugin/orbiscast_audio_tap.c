@@ -46,7 +46,7 @@
 ATTR_PUBLIC const char *g_pluginName = "orbiscast_audio_tap";
 ATTR_PUBLIC const char *g_pluginDesc = "OrbisCast game audio tap, hotkey toggle, and in-game broadcast overlay";
 ATTR_PUBLIC const char *g_pluginAuth = "OrbisCast";
-ATTR_PUBLIC uint32_t g_pluginVersion = 0x00000500;
+ATTR_PUBLIC uint32_t g_pluginVersion = 0x00000600;
 
 typedef int32_t (*audio_open_fn)(int32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t);
 typedef int32_t (*audio_close_fn)(int32_t);
@@ -136,6 +136,9 @@ static volatile int g_streaming = 0;
 static volatile int g_running = 0;
 static int g_worker_started = 0;
 static OrbisPthread g_worker;
+static volatile int g_hook_scan_running = 0;
+static int g_hook_scan_started = 0;
+static OrbisPthread g_hook_scan_thread;
 
 static volatile int g_action = ACTION_NONE;
 static uint64_t g_hold_start_us = 0;
@@ -898,6 +901,42 @@ static int install_detour(oc_detour_t *od, const char *name, void *target, void 
   return 1;
 }
 
+/* GoldHEN may inject this PRX before libSceAudioOut is loaded. Retry export
+ * discovery so late-loaded audio modules are hooked as soon as they appear. */
+static void install_available_hooks(void) {
+  void *fn_open = NULL, *fn_close = NULL, *fn_out = NULL, *fn_outs = NULL;
+  void *fn_ps = NULL, *fn_pr = NULL;
+  int changed = 0;
+
+  if (!d_open.active && find_loaded_symbol("sceAudioOutOpen", &fn_open))
+    changed |= install_detour(&d_open, "sceAudioOutOpen", fn_open, (void *)hook_audio_open);
+  if (!d_close.active && find_loaded_symbol("sceAudioOutClose", &fn_close))
+    changed |= install_detour(&d_close, "sceAudioOutClose", fn_close, (void *)hook_audio_close);
+  if (!d_output.active && find_loaded_symbol("sceAudioOutOutput", &fn_out))
+    changed |= install_detour(&d_output, "sceAudioOutOutput", fn_out, (void *)hook_audio_output);
+  if (!d_outputs.active && find_loaded_symbol("sceAudioOutOutputs", &fn_outs))
+    changed |= install_detour(&d_outputs, "sceAudioOutOutputs", fn_outs, (void *)hook_audio_outputs);
+  if (!d_pad_state.active && find_loaded_symbol("scePadReadState", &fn_ps))
+    changed |= install_detour(&d_pad_state, "scePadReadState", fn_ps, (void *)hook_pad_read_state);
+  if (!d_pad_read.active && find_loaded_symbol("scePadRead", &fn_pr))
+    changed |= install_detour(&d_pad_read, "scePadRead", fn_pr, (void *)hook_pad_read);
+
+  if (changed) {
+    oc_plugin_log("hooks: title=%s audio=%d/%d/%d/%d pad=%d/%d\n",
+                  g_title_id, d_open.active, d_close.active, d_output.active, d_outputs.active,
+                  d_pad_state.active, d_pad_read.active);
+  }
+  if (d_open.active && (d_output.active || d_outputs.active)) ensure_worker_started();
+}
+
+static void *hook_scan_worker(void *arg) {
+  (void)arg;
+  while (__atomic_load_n(&g_hook_scan_running, __ATOMIC_ACQUIRE)) {
+    install_available_hooks();
+    sceKernelUsleep(250000);
+  }
+  return NULL;
+}
 static void remove_detour(oc_detour_t *od) {
   if (!od->active) {
     return;
@@ -920,42 +959,32 @@ int32_t ATTR_PUBLIC plugin_load(int32_t argc, const char *argv[]) {
   (void)argc;
   (void)argv;
   static int s_loaded = 0;
-  if (s_loaded) {
-    return 0;
-  }
+  if (s_loaded) return 0;
   s_loaded = 1;
-  if (!title_should_hook()) {
-    return 0;
-  }
-  void *fn_open = NULL, *fn_close = NULL, *fn_out = NULL, *fn_outs = NULL;
-  void *fn_ps = NULL, *fn_pr = NULL;
-  if (find_loaded_symbol("sceAudioOutOpen", &fn_open)) {
-    install_detour(&d_open, "sceAudioOutOpen", fn_open, (void *)hook_audio_open);
-  }
-  if (find_loaded_symbol("sceAudioOutClose", &fn_close)) {
-    install_detour(&d_close, "sceAudioOutClose", fn_close, (void *)hook_audio_close);
-  }
-  if (find_loaded_symbol("sceAudioOutOutput", &fn_out)) {
-    install_detour(&d_output, "sceAudioOutOutput", fn_out, (void *)hook_audio_output);
-  }
-  if (find_loaded_symbol("sceAudioOutOutputs", &fn_outs)) {
-    install_detour(&d_outputs, "sceAudioOutOutputs", fn_outs, (void *)hook_audio_outputs);
-  }
-  if (find_loaded_symbol("scePadReadState", &fn_ps)) {
-    install_detour(&d_pad_state, "scePadReadState", fn_ps, (void *)hook_pad_read_state);
-  }
-  if (find_loaded_symbol("scePadRead", &fn_pr)) {
-    install_detour(&d_pad_read, "scePadRead", fn_pr, (void *)hook_pad_read);
+  if (!title_should_hook()) return 0;
+
+  /* Try immediately, then keep looking as game/system modules are loaded. */
+  install_available_hooks();
+  __atomic_store_n(&g_hook_scan_running, 1, __ATOMIC_RELEASE);
+  if (scePthreadCreate(&g_hook_scan_thread, NULL, hook_scan_worker, NULL, "oc_hook_scan") == 0) {
+    g_hook_scan_started = 1;
+  } else {
+    __atomic_store_n(&g_hook_scan_running, 0, __ATOMIC_RELEASE);
+    oc_plugin_log("hooks: scanner thread creation failed\n");
   }
   oc_plugin_log("load: title=%s audio=%d/%d/%d/%d pad=%d/%d\n",
                 g_title_id, d_open.active, d_close.active, d_output.active, d_outputs.active,
                 d_pad_state.active, d_pad_read.active);
   return 0;
 }
-
 int32_t ATTR_PUBLIC plugin_unload(int32_t argc, const char *argv[]) {
   (void)argc;
   (void)argv;
+  __atomic_store_n(&g_hook_scan_running, 0, __ATOMIC_RELEASE);
+  if (g_hook_scan_started) {
+    scePthreadJoin(g_hook_scan_thread, NULL);
+    g_hook_scan_started = 0;
+  }
   if (g_running) {
     g_running = 0;
     if (__atomic_load_n(&g_worker_started, __ATOMIC_ACQUIRE) == 1) {
