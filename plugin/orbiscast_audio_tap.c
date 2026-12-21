@@ -203,27 +203,13 @@ static int title_should_hook(void) {
     uint8_t pad[4096];
   } u;
   memset(&u, 0, sizeof(u));
-  if (sys_sdk_proc_info(&u.pi) != 0) {
-    return 0;
-  }
-  const char *t = u.pi.titleid;
-  if (!t[0]) {
-    return 0;
-  }
-  snprintf(g_title_id, sizeof(g_title_id), "%.31s", t);
-  /* Strictly require 4 uppercase letters + 5 digits (e.g. CUSA12345, WILI00001),
-   * excluding PS4 system apps (NPXS*) and OrbisCast itself (ORBC00001). */
-  if (strlen(t) != 9) {
-    return 0;
-  }
-  for (int i = 0; i < 4; i++) {
-    if (t[i] < 'A' || t[i] > 'Z') return 0;
-  }
-  for (int i = 4; i < 9; i++) {
-    if (t[i] < '0' || t[i] > '9') return 0;
-  }
-  if (strncmp(t, "NPXS", 4) == 0 || strcmp(t, "ORBC00001") == 0) {
-    return 0;
+
+  /* Do not filter by title ID: the audio tap is enabled in every process
+   * where GoldHEN Plugin Loader loads this PRX, including NPXS* and homebrew. */
+  if (sys_sdk_proc_info(&u.pi) == 0 && u.pi.titleid[0]) {
+    snprintf(g_title_id, sizeof(g_title_id), "%.31s", u.pi.titleid);
+  } else {
+    snprintf(g_title_id, sizeof(g_title_id), "%s", "UNKNOWN");
   }
   return 1;
 }
