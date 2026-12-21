@@ -128,6 +128,8 @@ typedef struct {
   int32_t handle;
   uint32_t grain;
   uint32_t fmt;
+  uint32_t freq;
+  uint64_t resample_phase;
   int active;
 } port_info_t;
 
@@ -632,82 +634,71 @@ static inline int16_t clamp_f32_to_s16(float v) {
  * 0=S16_MONO, 1=S16_STEREO, 2=S16_8CH, 3=FLOAT_MONO,
  * 4=FLOAT_STEREO, 5=FLOAT_8CH, 6=S16_8CH_STD, 7=FLOAT_8CH_STD. */
 static void tap_buffer(int32_t handle, const void *ptr) {
-  if (!ptr || !g_streaming) {
-    return;
-  }
-  uint32_t grain = 256;
-  uint32_t fmt = 1;
-  int matched = 0;
+  if (!ptr || !g_streaming) return;
+  port_info_t *port = NULL;
   for (int i = 0; i < 16; i++) {
     if (g_ports[i].active && g_ports[i].handle == handle) {
-      grain = g_ports[i].grain ? g_ports[i].grain : 256;
-      fmt = g_ports[i].fmt;
-      matched = 1;
+      port = &g_ports[i];
       break;
     }
   }
-  if (!matched || fmt > 7u) {
-    return;
-  }
+  if (!port || port->fmt > 7u || port->freq < 8000u || port->freq > 192000u) return;
 
-  /* Split grains > MAX_PCM_FRAMES (e.g. 2048) so every UDP packet fits <= 4096 bytes. */
-  uint32_t offset = 0;
-  while (offset < grain) {
-    uint32_t frames = grain - offset;
-    if (frames > MAX_PCM_FRAMES) {
-      frames = MAX_PCM_FRAMES;
-    }
-    if ((g_head - g_tail) >= RING_SLOTS) {
-      return;
-    }
-    uint32_t idx = g_head % RING_SLOTS;
-    int16_t *dst = (int16_t *)g_ring[idx].buf;
+  const uint32_t grain = port->grain ? port->grain : 256u;
+  const uint32_t fmt = port->fmt;
+  const uint32_t rate = port->freq;
+  int16_t packet[MAX_PCM_FRAMES * 2u];
+  uint32_t out_frames = 0;
 
-    if (fmt == 0u) {
-      const int16_t *src = (const int16_t *)ptr + offset;
-      for (uint32_t i = 0; i < frames; i++) {
-        dst[i * 2u] = src[i];
-        dst[i * 2u + 1u] = src[i];
+  for (uint32_t i = 0; i < grain; i++) {
+    int16_t l = 0, r = 0;
+    if (fmt == 0u || fmt == 3u) {
+      if (fmt == 0u) l = r = ((const int16_t *)ptr)[i];
+      else l = r = clamp_f32_to_s16(((const float *)ptr)[i]);
+    } else if (fmt == 1u || fmt == 4u) {
+      if (fmt == 1u) {
+        const int16_t *s = (const int16_t *)ptr + i * 2u;
+        l = s[0]; r = s[1];
+      } else {
+        const float *s = (const float *)ptr + i * 2u;
+        l = clamp_f32_to_s16(s[0]); r = clamp_f32_to_s16(s[1]);
       }
-    } else if (fmt == 1u) {
-      const int16_t *src = (const int16_t *)ptr + offset * 2u;
-      memcpy(dst, src, frames * 4u);
     } else if (fmt == 2u || fmt == 6u) {
-      const int16_t *src = (const int16_t *)ptr + offset * 8u;
-      for (uint32_t i = 0; i < frames; i++) {
-        const int16_t *f = src + i * 8u;
-        int32_t l = (int32_t)f[0] + ((int32_t)f[2] * 7) / 10 + (int32_t)f[4] / 2 + (int32_t)f[6] / 2;
-        int32_t r = (int32_t)f[1] + ((int32_t)f[2] * 7) / 10 + (int32_t)f[5] / 2 + (int32_t)f[7] / 2;
-        dst[i * 2u] = clamp_s16(l);
-        dst[i * 2u + 1u] = clamp_s16(r);
-      }
-    } else if (fmt == 3u) {
-      const float *src = (const float *)ptr + offset;
-      for (uint32_t i = 0; i < frames; i++) {
-        int16_t s = clamp_f32_to_s16(src[i]);
-        dst[i * 2u] = s;
-        dst[i * 2u + 1u] = s;
-      }
-    } else if (fmt == 4u) {
-      const float *src = (const float *)ptr + offset * 2u;
-      for (uint32_t i = 0; i < frames * 2u; i++) {
-        dst[i] = clamp_f32_to_s16(src[i]);
-      }
+      const int16_t *s = (const int16_t *)ptr + i * 8u;
+      l = clamp_s16((int32_t)s[0] + ((int32_t)s[2] * 7) / 10 + (int32_t)s[4] / 2 + (int32_t)s[6] / 2);
+      r = clamp_s16((int32_t)s[1] + ((int32_t)s[2] * 7) / 10 + (int32_t)s[5] / 2 + (int32_t)s[7] / 2);
     } else {
-      const float *src = (const float *)ptr + offset * 8u;
-      for (uint32_t i = 0; i < frames; i++) {
-        const float *f = src + i * 8u;
-        float l = f[0] + 0.707f * f[2] + 0.5f * f[4] + 0.5f * f[6];
-        float r = f[1] + 0.707f * f[2] + 0.5f * f[5] + 0.5f * f[7];
-        dst[i * 2u] = clamp_f32_to_s16(l);
-        dst[i * 2u + 1u] = clamp_f32_to_s16(r);
-      }
+      const float *s = (const float *)ptr + i * 8u;
+      l = clamp_f32_to_s16(s[0] + 0.707f * s[2] + 0.5f * s[4] + 0.5f * s[6]);
+      r = clamp_f32_to_s16(s[1] + 0.707f * s[2] + 0.5f * s[5] + 0.5f * s[7]);
     }
 
-    g_ring[idx].len = frames * 4u;
+    /* Convert each supported input rate to the stream's fixed 48 kHz clock.
+     * The phase is retained across buffers to avoid timing drift. */
+    port->resample_phase += 48000u;
+    while (port->resample_phase >= rate) {
+      port->resample_phase -= rate;
+      packet[out_frames * 2u] = l;
+      packet[out_frames * 2u + 1u] = r;
+      out_frames++;
+      if (out_frames == MAX_PCM_FRAMES) {
+        if ((g_head - g_tail) >= RING_SLOTS) return;
+        uint32_t idx = g_head % RING_SLOTS;
+        memcpy(g_ring[idx].buf, packet, out_frames * 4u);
+        g_ring[idx].len = out_frames * 4u;
+        g_head++;
+        g_audio_tapped = 1;
+        out_frames = 0;
+      }
+    }
+  }
+  if (out_frames) {
+    if ((g_head - g_tail) >= RING_SLOTS) return;
+    uint32_t idx = g_head % RING_SLOTS;
+    memcpy(g_ring[idx].buf, packet, out_frames * 4u);
+    g_ring[idx].len = out_frames * 4u;
     g_head++;
     g_audio_tapped = 1;
-    offset += frames;
   }
 }
 
@@ -721,13 +712,15 @@ static int32_t hook_audio_open(int32_t user_id, int32_t type, int32_t index, uin
                   h, type, index, grain, freq, fmt);
   }
   /* Capture all 48 kHz PCM port types, including system/homebrew-specific types. */
-  if (h > 0 && freq == 48000) {
+  if (h > 0 && freq >= 8000u && freq <= 192000u) {
     if (fmt <= 7u) {
       for (int i = 0; i < 16; i++) {
         if (!g_ports[i].active || g_ports[i].handle == h) {
           g_ports[i].handle = h;
           g_ports[i].grain = grain ? grain : 256;
           g_ports[i].fmt = fmt;
+          g_ports[i].freq = freq;
+          g_ports[i].resample_phase = 0;
           g_ports[i].active = 1;
           break;
         }
