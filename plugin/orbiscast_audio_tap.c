@@ -899,9 +899,11 @@ static int install_detour(oc_detour_t *od, const char *name, void *target, void 
 /* GoldHEN may inject this PRX before libSceAudioOut is loaded. Retry export
  * discovery so late-loaded audio modules are hooked as soon as they appear. */
 static void install_available_hooks(void) {
+  static unsigned int scan_count = 0;
   void *fn_open = NULL, *fn_close = NULL, *fn_out = NULL, *fn_outs = NULL;
   void *fn_ps = NULL, *fn_pr = NULL;
   int changed = 0;
+  scan_count++;
 
   if (!d_open.active && find_loaded_symbol("sceAudioOutOpen", &fn_open))
     changed |= install_detour(&d_open, "sceAudioOutOpen", fn_open, (void *)hook_audio_open);
@@ -920,6 +922,15 @@ static void install_available_hooks(void) {
     oc_plugin_log("hooks: title=%s audio=%d/%d/%d/%d pad=%d/%d\n",
                   g_title_id, d_open.active, d_close.active, d_output.active, d_outputs.active,
                   d_pad_state.active, d_pad_read.active);
+  }
+  /* Snapshot symbol discovery every five seconds; the load-time line alone
+   * cannot tell whether exports appear later or are never found. */
+  if ((scan_count % 20u) == 1u) {
+    oc_plugin_log("scan: title=%s n=%u found=%d/%d/%d/%d pad=%d/%d active=%d/%d/%d/%d\\n",
+                  g_title_id, scan_count,
+                  fn_open != NULL, fn_close != NULL, fn_out != NULL, fn_outs != NULL,
+                  fn_ps != NULL, fn_pr != NULL,
+                  d_open.active, d_close.active, d_output.active, d_outputs.active);
   }
   if (d_open.active && (d_output.active || d_outputs.active)) ensure_worker_started();
 }
